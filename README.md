@@ -36,6 +36,10 @@ We will practice:
 
 Useful official references:
 
+- [CloudNativePG 1.31.0 release notes (10 December 2026)](https://cloudnative-pg.io/releases/cloudnative-pg-1-31.0-released/)
+- [CloudNativePG supported releases and Kubernetes compatibility](https://github.com/cloudnative-pg/cloudnative-pg/blob/main/docs/src/supported_releases.md)
+- [CloudNativePG installation and upgrades](https://cloudnative-pg.io/documentation/current/installation_upgrade/)
+
 - [CloudNativePG documentation](https://cloudnative-pg.io/documentation/)
 - [CloudNativePG architecture](https://cloudnative-pg.io/docs/current/architecture/)
 - [CloudNativePG installation](https://cloudnative-pg.io/documentation/current/installation_upgrade/)
@@ -136,13 +140,14 @@ We will implement one phase at a time and record the exact commands, configurati
 - [x] Verify the test Pod is `Running` and the PVC becomes `Bound`.
 - [x] Write a test file and read it back through the mounted PVC.
 - [x] Delete and manually recreate the standalone test Pod; verify the marker file persists on the same PVC.
-- [ ] Create the application `postgres` namespace after the storage test is complete.
+- [x] Create and verify the application `postgres` namespace after the storage test is complete.
 - [x] Document the initial node-local storage behavior and limitations.
 
 ### Phase 3 — Install CloudNativePG
 
-- [ ] Review the current CloudNativePG compatibility and installation documentation.
-- [ ] Install the operator using a documented, version-controlled method.
+- [x] Review CloudNativePG compatibility: operator 1.31.0 supports Kubernetes 1.37; record the official release and installation references.
+- [x] Create and verify the `postgres` namespace (`Active`).
+- [ ] Install the operator using the official pinned 1.31.0 release manifest.
 - [ ] Verify operator Pods and CRDs.
 - [ ] Confirm the Kubernetes API recognizes the CNPG `Cluster` resource.
 
@@ -346,7 +351,7 @@ We will configure scheduling constraints (such as pod anti-affinity or topology 
 - [x] 1 GiB test PVC `postgres-storage-test` created.
 - [x] Test Pod created and PVC reaches `Bound`.
 - [x] Persistence verified by manually recreating the standalone test Pod; original marker file was readable.
-- [ ] Application `postgres` namespace created.
+- [x] Application `postgres` namespace created and verified `Active`.
 - [ ] CloudNativePG operator installed.
 - [ ] Three-instance PostgreSQL cluster deployed and replication verified.
 
@@ -670,3 +675,40 @@ This makes the storage experiment explicit: the Pod is replaceable, while the PV
 - **Database HA:** Recreating a Pod is not the same as PostgreSQL primary failover. CloudNativePG will manage PostgreSQL roles, replication, and failover in later phases.
 
 ST-04 is now complete: the replacement Pod was Running on k3s-worker3, the PVC remained Bound to the same volume, and `/data/persistence-check.txt` returned `K3s persistent storage test`. This confirms persistence across Pod recreation for this node-local test volume. Keep the PVC if you want to retain the experiment evidence; deleting it may delete the backing volume.
+
+
+## 12. Namespace preparation and CloudNativePG compatibility review — 19 December 2026
+
+### Application namespace
+
+Created the dedicated namespace for the future database resources:
+
+~~~bash
+multipass exec k3s-server -- sudo k3s kubectl create namespace postgres
+~~~
+
+Observed result: `namespace/postgres created`.
+
+Verified namespaces:
+
+~~~text
+NAME              STATUS
+postgres          Active
+storage-test      Active
+~~~
+
+The `storage-test` namespace remains separate for the completed PVC experiment. The `postgres` namespace is reserved for the PostgreSQL Cluster resource and related database resources. The CloudNativePG operator itself will be installed separately in `cnpg-system`.
+
+### Operator compatibility review
+
+- Current K3s node version observed in this lab: `v1.37.4+k3s1`.
+- CloudNativePG 1.31.0 release date: 10 December 2026.
+- The CloudNativePG 1.31.x supported-release information lists Kubernetes 1.35, 1.36, and 1.37 as supported.
+- Planned operator installation: pinned official 1.31.0 release manifest, applied server-side. Operator installation is not yet complete at this point in the log.
+
+Official references:
+
+- https://cloud-native-pg.io/releases/cloudnative-pg-1-31.0-released/
+- https://github.com/cloudnative-pg/cloudnative-pg/blob/main/docs/src/supported_releases.md
+- https://cloudnative-pg.io/documentation/current/installation_upgrade/
+
