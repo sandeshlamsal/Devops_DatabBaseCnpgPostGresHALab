@@ -3111,3 +3111,102 @@ This table is the current execution tracker. A test is marked PASS only when its
 - A separate region or independent environment for disaster recovery where required.
 
 **Important boundary:** all four lab VMs share one physical host. This lab can demonstrate PostgreSQL instance and Pod-level behavior, but it cannot demonstrate true physical-host, availability-zone, or regional resilience. The local-path PVCs also mean a Pod restart with its original PVC is not equivalent to losing a worker and recovering its data elsewhere.
+
+
+## 23. CNPG read/write Service — purpose and HA-09 validation (20 December 2026)
+
+### 23.1 What is the read/write (RW) Service?
+
+CloudNativePG creates Kubernetes Services for the PostgreSQL Cluster. The read/write Service is named:
+
+~~~text
+postgres-ha-rw
+~~~
+
+This is a stable Kubernetes Service identity for client connections that need to read from and write to the current PostgreSQL primary.
+
+The important distinction is:
+
+| Kubernetes object/concept | Meaning in this lab |
+|---|---|
+| Service | Stable network identity and DNS name used by clients: `postgres-ha-rw`. |
+| Endpoint / EndpointSlice | The current backend Pod IP address(es) selected by that Service. For the RW Service, the intended backend is the current primary. |
+| PostgreSQL Pod | The actual database instance, for example `postgres-ha-1`. Its Pod IP can change when the Pod is recreated. |
+| Primary role | The PostgreSQL instance currently accepting writes. CNPG manages the role and updates the RW Service's backend selection as roles change. |
+
+Applications should connect to the Service DNS name, not directly to a PostgreSQL Pod IP. A Pod IP is an implementation detail and can change after Pod recreation or a role transition. The Service name remains stable while Kubernetes/CNPG update the backend selection.
+
+Within the `postgres` namespace, the short Service name is:
+
+~~~text
+postgres-ha-rw
+~~~
+
+The fully qualified in-cluster DNS name is:
+
+~~~text
+postgres-ha-rw.postgres.svc.cluster.local
+~~~
+
+The PostgreSQL port is expected to be 5432, but the actual Service port and endpoint must be inspected in this lab before treating that as verified.
+
+### 23.2 How traffic is expected to flow
+
+~~~text
+Application / PostgreSQL client
+          |
+          | connect to postgres-ha-rw.postgres.svc.cluster.local
+          v
+Kubernetes Service: postgres-ha-rw
+          |
+          | forwards to the selected backend
+          v
+Current CNPG primary Pod
+          |
+          +---- asynchronous replication ----> Standby Pod 1
+          |
+          +---- asynchronous replication ----> Standby Pod 2
+~~~
+
+After a primary role change, CNPG should update the RW Service backend to the new primary. Clients continue using the same Service DNS name; they should not need to know the new Pod IP.
+
+**Important client-side behavior:** a Kubernetes Service does not guarantee that an already-open database connection will survive a primary change. Existing TCP/PostgreSQL sessions can be interrupted. Applications and connection pools need suitable connection timeouts, retry/reconnect behavior, and safe handling of transactions whose outcome is uncertain after a disconnect.
+
+### 23.3 Lab implementation versus production design
+
+**Lab implementation — configured, endpoint verification pending**
+- CNPG Cluster `postgres-ha` is running with three PostgreSQL instances.
+- The current primary is `postgres-ha-1`; the other two instances are asynchronous standbys.
+- The expected CNPG RW Service name is `postgres-ha-rw`.
+- The Service's actual endpoint mapping, port, and client connectivity have not yet been captured as verified evidence in this test log.
+- No application-client reconnect test has yet passed.
+
+**Production design — recommendation, not implemented here**
+- Applications use the CNPG RW Service DNS name (or a deliberately designed connection-pooling layer) rather than Pod IP addresses.
+- Connection pools use bounded connection and statement timeouts, health checks, and retry policies with backoff.
+- Retry logic accounts for transaction ambiguity: do not blindly replay non-idempotent operations if the client cannot determine whether the original transaction committed.
+- Monitor connection errors, failover duration, replication health, and application-visible recovery.
+- Use TLS, least-privilege database credentials, secret management, and network controls appropriate to the environment.
+
+### 23.4 HA-09 — planned verification sequence
+
+The following checks are deliberately separate. A successful endpoint inspection alone does not prove application connectivity or reconnect behavior.
+
+| Check | What it establishes | Status |
+|---|---|---|
+| Inspect `postgres-ha-rw` Endpoints | Shows the current backend Pod IP selected for the RW Service. Compare it with the current primary Pod IP. | **NEXT — not yet run** |
+| Inspect the RW Service object | Confirms Service type, ClusterIP, port, target port, and selector. | **PENDING** |
+| Connect a PostgreSQL client through Service DNS | Confirms a client can reach PostgreSQL through the stable Service identity. | **PENDING** |
+| Execute a test write through the RW Service and read it back | Confirms the RW Service reaches a writable primary for this test. | **PENDING** |
+| Change primary role and inspect the RW backend again | Confirms the Service backend follows the new primary. | **PENDING** |
+| Test client reconnect after a role change | Evaluates application/client recovery; requires a client process with explicit retry behavior. | **PENDING** |
+
+**First endpoint-inspection command (run from the Mac host):**
+
+~~~bash
+multipass exec k3s-server -- sudo k3s kubectl get endpoints postgres-ha-rw -n postgres -o wide
+~~~
+
+Compare the returned endpoint address with the current primary Pod IP. At the time this section was added, the expected primary Pod IP from the latest HA-05 observation is `10.42.1.6`; this is an expectation to check, not a newly verified endpoint result.
+
+**Safety and interpretation:** this inspection is read-only. Do not change or delete the Service, EndpointSlices, Pods, or PVCs as part of this check. The cluster currently uses asynchronous replication, so this test plan does not establish zero RPO or zero data loss.
