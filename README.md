@@ -132,8 +132,8 @@ We will implement one phase at a time and record the exact commands, configurati
 - [x] Confirm the K3s local-path provisioner is running.
 - [x] Create the isolated `storage-test` namespace for the storage experiment.
 - [x] Create the 1 GiB `postgres-storage-test` PVC in `storage-test`.
-- [ ] Create a test Pod that mounts the PVC to trigger `WaitForFirstConsumer` provisioning.
-- [ ] Verify the test Pod is `Running` and the PVC becomes `Bound`.
+- [x] Create a test Pod that mounts the PVC to trigger `WaitForFirstConsumer` provisioning.
+- [x] Verify the test Pod is `Running` and the PVC becomes `Bound`.
 - [ ] Write a test file, recreate the Pod, and verify the file persists on the PVC.
 - [ ] Create the application `postgres` namespace after the storage test is complete.
 - [x] Document the initial node-local storage behavior and limitations.
@@ -271,7 +271,7 @@ The Mac must be powered on, awake, and connected to Tailscale. We will not expos
 
 ---
 
-**Next step:** Create the storage test Pod, verify the PVC becomes `Bound`, and test file persistence. Create the `postgres` namespace after the storage test passes.
+**Next step:** Complete the Pod-recreation persistence test. Then create the `postgres` namespace.
 
 
 ## 10. Current build progress and verified configuration (19 December 2026)
@@ -343,7 +343,7 @@ We will configure scheduling constraints (such as pod anti-affinity or topology 
 - [x] Default StorageClass and local-path provisioner inspected.
 - [x] Isolated `storage-test` namespace created.
 - [x] 1 GiB test PVC `postgres-storage-test` created.
-- [ ] Test Pod created and PVC reaches `Bound`.
+- [x] Test Pod created and PVC reaches `Bound`.
 - [ ] Persistence verified by recreating the test Pod.
 - [ ] Application `postgres` namespace created.
 - [ ] CloudNativePG operator installed.
@@ -519,3 +519,90 @@ After verification, we should write a small test file under `/data`, delete/recr
 ### Storage safety reminder
 
 K3s local-path storage is local to the node where the volume is provisioned. It is suitable for this learning exercise, but it is not replicated/shared storage and does not provide storage-level high availability. The three PostgreSQL instances will need separate PVCs, and PostgreSQL replication—not a shared disk—will keep database copies synchronized. A worker failure and the availability of that worker's local data must be treated as a separate recovery scenario.
+
+
+### 11.7 Storage test case results and evidence
+
+This section records each test's purpose, procedure, evidence, and result. PVC binding confirms provisioning and attachment, but does not alone prove persistence after Pod replacement.
+
+#### ST-01 — PVC waits for a consumer
+
+- Objective: Verify the StorageClass WaitForFirstConsumer behavior.
+- Procedure: Create the 1 GiB postgres-storage-test PVC before creating a consumer Pod; inspect it with kubectl get pvc -n storage-test.
+- Expected: PVC remains Pending until a consumer Pod is scheduled.
+- Evidence: The PVC initially showed Pending, with no volume assigned.
+- Result: PASS. The observed behavior matched the configured binding mode.
+
+#### ST-02 — Dynamic provisioning and volume attachment
+
+- Objective: Verify that a Pod consuming the claim triggers volume provisioning and can mount it at /data.
+- Verification command:
+
+~~~bash
+multipass exec k3s-server -- sudo k3s kubectl get pod,pvc -n storage-test -o wide
+~~~
+
+- Observed evidence:
+
+~~~text
+NAME                   READY   STATUS    RESTARTS   AGE   IP          NODE
+pod/storage-test-pod   1/1     Running   0          27s   10.42.5.4   k3s-worker3
+
+NAME                                           STATUS   VOLUME                                     CAPACITY   ACCESS MODES   STORAGECLASS
+persistentvolumeclaim/postgres-storage-test   Bound    pvc-a26b3a5d-28aa-405b-bd19-ad3a0f4abe3c   1Gi        RWO            local-path
+~~~
+
+- Result: PASS. The Pod was Running on k3s-worker3 and the PVC was Bound to the listed 1 GiB volume.
+
+#### ST-03 — Write and read data through the mounted PVC
+
+- Objective: Verify that the container can write to and read from the mounted path.
+- Command:
+
+~~~bash
+multipass exec k3s-server -- sudo k3s kubectl exec -n storage-test storage-test-pod -- sh -c 'echo "K3s persistent storage test" > /data/persistence-check.txt && cat /data/persistence-check.txt'
+~~~
+
+- Observed output:
+
+~~~text
+K3s persistent storage test
+~~~
+
+- Result: PASS. The command successfully wrote and read the marker file through /data.
+
+#### ST-04 — Data survives Pod deletion and recreation
+
+- Objective: Verify that the file remains available after the original Pod is replaced while the same PVC is retained.
+- Procedure:
+  1. Delete only storage-test-pod. Do not delete the PVC.
+  2. Reapply the same test Pod manifest from section 11.6, referencing postgres-storage-test.
+  3. Wait for the replacement Pod to become Running.
+  4. Read the marker file from the replacement Pod.
+- Delete command:
+
+~~~bash
+multipass exec k3s-server -- sudo k3s kubectl delete pod storage-test-pod -n storage-test
+~~~
+
+- Verification command after recreating the Pod:
+
+~~~bash
+multipass exec k3s-server -- sudo k3s kubectl exec -n storage-test storage-test-pod -- cat /data/persistence-check.txt
+~~~
+
+- Expected output: K3s persistent storage test
+- Result: PENDING. The file was written successfully, but Pod deletion, recreation, and the post-recreation read have not yet been confirmed.
+
+#### Storage test summary
+
+| Test ID | Scenario | Result |
+|---|---|---|
+| ST-01 | PVC waits for first consumer | PASS |
+| ST-02 | Dynamic provisioning and volume mount | PASS |
+| ST-03 | Write/read file through mounted volume | PASS |
+| ST-04 | Data persists after Pod recreation | PENDING |
+
+These tests validate basic Kubernetes PVC provisioning and local-path volume mounting. They do not prove PostgreSQL replication, database failover, backup/restore, or storage availability after a worker-node failure. The test volume is node-local and was provisioned on k3s-worker3; do not assume its data can be mounted on another worker.
+
+Safety: Keep the postgres-storage-test PVC intact until ST-04 is complete. The StorageClass reclaim policy is Delete, so deleting the PVC may delete its backing volume and test file.
