@@ -2327,3 +2327,154 @@ Never put secret values, access keys, passwords, or private encryption material 
 9. If stronger site resilience is required, test a second-region or second-environment restore and application cutover.
 
 **Current DR implementation status:** no independent backup destination, recurring base backup, WAL archive, PITR restore, or full-environment disaster recovery has been confirmed in this lab. These remain planned work. Do not call the environment disaster-recovery ready until independent backups have been restored successfully and the recovery runbook has been rehearsed.
+
+
+## 20. Consolidated PostgreSQL HA, Resilience, and DR Failure-Scenario Plan
+
+This section consolidates the failure scenarios that the lab will distinguish, detect, test, and document. It extends the HA use-case plan (Section 18) and the Disaster Recovery plan (Section 19). These are planned test cases, not claims that the failures have already been simulated.
+
+### 20.1 Failure domains and terminology
+
+The lab distinguishes the following layers:
+
+1. **PostgreSQL instance failure** — one PostgreSQL instance (primary or standby) fails, restarts, or becomes unhealthy. The CNPG Cluster resource and Kubernetes may remain healthy.
+2. **PostgreSQL database-cluster failure** — the CNPG-managed database service as a whole is unavailable or cannot provide a usable primary/database service. Kubernetes may still be healthy. Examples include all instances being unavailable, no viable primary being established, or database-wide storage/corruption problems.
+3. **Kubernetes worker-node failure** — one worker VM, its operating system, network, or local disk fails. Workloads on that node are affected; other nodes may remain available.
+4. **Kubernetes cluster/control-plane failure** — the K3s API/control plane or the entire Kubernetes environment becomes unavailable. Existing processes may continue temporarily, but orchestration and management are impaired or unavailable.
+5. **Storage failure** — PVC/PV provisioning, volume attachment/mount, filesystem, capacity, or physical/virtual disk problems prevent safe database operation.
+6. **Network and name-resolution failure** — primary/standby traffic, pod networking, service routing, DNS, or network partition interrupts connectivity or replication.
+7. **CNPG operator/control-loop failure** — the operator is unavailable, cannot reach the API, or cannot reconcile resources. Existing PostgreSQL processes may continue, but automated management/reconciliation can be affected.
+8. **Application/client connectivity failure** — PostgreSQL may be healthy while applications cannot connect due to Service/endpoints, DNS, authentication, TLS, connection pool, connection limit, or client configuration problems.
+9. **Data integrity and security incident** — accidental or malicious deletion/modification, logical corruption, credential compromise, or unauthorized access. Replication can propagate logical changes; replicas are not backups.
+10. **Backup and DR system failure** — backup job, object-storage destination, credentials, encryption keys, base backup, WAL archive, retention, catalog, or restore process fails.
+
+Also test **degradation/resource-exhaustion conditions**, which are not necessarily total outages: high CPU or memory pressure, disk-space exhaustion, connection exhaustion, replication lag, slow queries, I/O saturation, and delayed recovery/failover.
+
+### 20.2 Detection and classification approach
+
+For every incident, collect evidence from all relevant layers rather than classifying from a single symptom.
+
+- **Kubernetes layer:** node Ready conditions, Pod state/restarts/events, scheduling, PVC/PV state, API availability, and relevant Services/endpoints.
+- **CNPG layer:** Cluster status, ready/desired instances, current primary, instance roles, operator health/logs, and CNPG events.
+- **PostgreSQL layer:** connection/read-write availability, recovery/standby role, replication state and lag, database logs, and a controlled application-level read/write probe.
+- **Storage layer:** PVC/PV binding, mount and filesystem health, free capacity, node-local volume location, and storage events.
+- **Network/application layer:** DNS resolution, Service routing, connectivity, authentication, TLS, client pool, and application error/latency.
+- **Backup/DR layer:** most recent successful base backup, WAL archive continuity, backup destination accessibility, restore-point availability, and a successful isolated restore.
+
+A Pod in Running state does not prove PostgreSQL is accepting queries or that the application can use it. Kubernetes health does not prove database health. A successful backup job does not prove recoverability until a restore has been tested.
+
+### 20.3 Planned scenario matrix
+
+| ID | Failure scenario | Primary evidence / expected distinction | Recovery or validation focus |
+|---|---|---|---|
+| F-01 | Primary PostgreSQL instance crash | Kubernetes nodes remain Ready; primary Pod/process restarts or becomes unhealthy | CNPG failover, new primary, application write validation |
+| F-02 | Standby PostgreSQL instance failure | Primary remains available; one standby missing/unhealthy | Replica recreation and replication catch-up |
+| F-03 | Entire PostgreSQL database cluster unavailable | Kubernetes API/nodes may be healthy; CNPG database service has no usable instance/primary | Restore database availability; determine whether HA recovery or backup-based DR is required |
+| F-04 | No viable primary / failover cannot complete | Instances may exist but no writable primary is available | Diagnose health/replication and safe promotion/recovery |
+| F-05 | Single worker VM/node loss | One node NotReady/unreachable; other nodes and control plane may remain healthy | Pod rescheduling/replacement, storage implications, database service validation |
+| F-06 | Worker local-disk or filesystem loss | Node or volume errors; local-path data may be unavailable | Recover from surviving replicas or independent backup; never assume local-path volume portability |
+| F-07 | K3s control-plane/API failure | Kubernetes API operations fail; worker processes may continue temporarily | Restore control plane and verify reconciliation/database state |
+| F-08 | Entire Kubernetes/lab cluster loss | API and all workloads inaccessible | Rebuild Kubernetes environment and recover database from independent backup as needed |
+| F-09 | PVC/PV provisioning or mount failure | PVC Pending/Lost, mount errors, or Pod startup blocked | Diagnose StorageClass/provisioner/volume; protect existing data |
+| F-10 | Disk capacity exhaustion | Filesystem/PVC full, write failures, alerts/events | Capacity remediation and database consistency checks |
+| F-11 | Primary-to-standby network interruption | Instances may be Running; replication state/lag changes or connections fail | Restore network and verify standby catch-up; assess data-loss exposure |
+| F-12 | Pod/service DNS or routing failure | PostgreSQL processes healthy but clients or replicas cannot resolve/reach endpoints | DNS, CNI, Service and endpoint troubleshooting |
+| F-13 | CNPG operator unavailable | Operator Pod unavailable; database processes may continue | Restore operator and verify reconciliation without unnecessary database restart |
+| F-14 | Application cannot connect | Database may be healthy; application connection tests fail | Service, endpoints, credentials, TLS, pool and connection-limit diagnosis |
+| F-15 | Accidental row/table/schema deletion | Cluster and Pods may be healthy; data is logically missing | Restore to isolated target or PITR; validate recovered data |
+| F-16 | Logical/physical data corruption | Queries or integrity checks fail, potentially across replicas | Identify clean recovery point; restore and validate; do not rely on replicas alone |
+| F-17 | Credential or secret failure/compromise | Authentication failures or suspected unauthorized access | Controlled credential rotation, access review, recovery of protected secrets |
+| F-18 | Backup job/base-backup failure | No recent valid base backup or backup job errors | Repair backup path and create/verify a new base backup |
+| F-19 | WAL archive gap/failure | WAL continuity or archive status is incomplete | Repair archiving; determine latest recoverable point and PITR limits |
+| F-20 | Backup object-storage/destination outage or loss | Backup target inaccessible or backup objects missing | Restore destination/access; test independent copy and recovery options |
+| F-21 | Backup credentials/encryption-key loss | Backup objects exist but cannot be accessed/decrypted | Validate secure key and credential recovery procedures |
+| F-22 | Restore/PITR failure | Restore cannot complete or recovered database fails validation | Diagnose backup/WAL/configuration; record actual recoverable point |
+| F-23 | High CPU/memory pressure | Nodes/Pods may remain Ready but latency/restarts/throttling increase | Resource diagnosis, capacity tuning and workload validation |
+| F-24 | Connection exhaustion | PostgreSQL may be Running but new clients cannot connect | Pooling, connection limits and application recovery |
+| F-25 | Replication lag / delayed failover | Replicas stream slowly or are behind primary | Measure lag, identify cause, assess RPO and promotion safety |
+| F-26 | Slow query / I/O saturation | Service responds but latency and throughput degrade | Query, index, lock, and storage performance investigation |
+
+### 20.4 Test groups and execution order
+
+**Group A — Baseline and observability**
+- Capture healthy node, Pod, PVC, CNPG Cluster, primary, replication, and application read/write status.
+- Record the current primary and map each PostgreSQL instance/PVC to its worker node.
+- Confirm what monitoring, logs, events, and backup status are available.
+- Do not begin destructive tests until baseline and recovery prerequisites are documented.
+
+**Group B — PostgreSQL HA**
+- F-01 primary instance failure.
+- F-02 standby instance failure.
+- F-04 failover unable to complete (controlled investigation only).
+- F-25 replication lag and delayed failover.
+- Verify the primary role, application writes, replica recovery, and data consistency after each test.
+
+**Group C — Kubernetes and infrastructure resilience**
+- F-05 worker-node loss.
+- F-06 worker disk/filesystem loss (only with a safe, disposable test or explicit recovery plan).
+- F-07 control-plane/API outage and recovery.
+- F-08 full lab/cluster loss as a planned DR exercise, not an early HA test.
+- F-09/F-10 storage and capacity failures.
+- Never delete PostgreSQL PVCs or destroy a VM containing database data as an exploratory test.
+
+**Group D — Network, operator, and application**
+- F-11/F-12 network, DNS, and routing faults.
+- F-13 operator unavailability.
+- F-14 application connectivity faults.
+- Verify whether existing database processes continue, what automation is impaired, and whether client traffic can recover.
+
+**Group E — Data protection and DR**
+- F-15 accidental deletion.
+- F-16 corruption recovery.
+- F-17 credential/secret incident.
+- F-18 through F-22 backup, WAL, destination, key, restore, and PITR validation.
+- Perform restore exercises into an isolated target; do not overwrite the only working database.
+
+**Group F — Performance and degradation**
+- F-23 resource pressure.
+- F-24 connection exhaustion.
+- F-25 replication lag.
+- F-26 slow query and I/O saturation.
+- Use controlled limits and stop conditions; avoid exhausting the Mac host or destabilizing unrelated workloads.
+
+### 20.5 Mandatory result record for every test
+
+For each scenario, record:
+
+- Scenario ID, date/time, test owner, and environment.
+- Preconditions and exact fault injected (or observed incident).
+- Expected behavior and actual symptoms.
+- Kubernetes node/Pod/PVC state and CNPG Cluster/primary state.
+- PostgreSQL connectivity, read/write result, replication state/lag, and data validation.
+- Detection method and time to detect.
+- Service interruption and recovery steps.
+- **Measured RPO** (data loss, if any) and **measured RTO** (time to restore the agreed service).
+- Whether recovery was automatic or required manual intervention.
+- Evidence: command output, relevant events/logs, and application test results.
+- Pass/fail, follow-up actions, and whether the test changed the runbook.
+
+RPO/RTO targets remain TBD until explicitly selected. Record measured values separately from target values; do not claim zero data loss or a recovery-time guarantee without evidence.
+
+### 20.6 Lab-specific safety and limitations
+
+- Current PostgreSQL replication is asynchronous. A primary failure can lose transactions not yet replicated; synchronous replication has not been configured or validated.
+- The three PostgreSQL instances currently use separate 5Gi local-path PVCs. local-path volumes are node-local and are not shared storage or a substitute for backups.
+- The current topology uses required Pod anti-affinity across the three labelled workers. If a worker is unavailable, a replacement instance may remain Pending because there are only three eligible workers.
+- A surviving replica may preserve service after an instance/node failure, but it does not protect against every logical deletion or corruption event.
+- The DR architecture, independent object-storage destination, base backup, WAL archive, PITR, and full restore have been planned but are not yet verified as operational.
+- Keep destructive tests (PVC deletion, disk destruction, full VM/cluster teardown, corruption injection) out of the initial test sequence. Use disposable data and a verified recovery path first.
+- Do not classify a failure solely by a Pod status. Correlate Kubernetes, CNPG, PostgreSQL, storage, network, and application evidence.
+
+### 20.7 Acceptance criteria
+
+A scenario is considered validated only when:
+1. The failure is correctly classified at the appropriate layer.
+2. Detection and impact are recorded with evidence.
+3. The documented recovery procedure completes.
+4. PostgreSQL and application-level read/write checks pass after recovery.
+5. Replication returns to the expected healthy state where applicable.
+6. Data integrity is checked against the expected baseline.
+7. Measured RPO/RTO and manual intervention are recorded.
+8. Any gaps are converted into documented follow-up work.
+
+**Current status:** This is the consolidated plan. Except for the healthy three-instance cluster and asynchronous streaming replication already documented in earlier sections, the scenarios above remain planned until individually executed and recorded.
