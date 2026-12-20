@@ -2478,3 +2478,187 @@ A scenario is considered validated only when:
 8. Any gaps are converted into documented follow-up work.
 
 **Current status:** This is the consolidated plan. Except for the healthy three-instance cluster and asynchronous streaming replication already documented in earlier sections, the scenarios above remain planned until individually executed and recorded.
+
+
+## 21. PostgreSQL HA test execution log — 20 December 2026
+
+This section records **executed HA validation steps**, their purpose, exact commands, expected behavior, observed results, and status. Planned tests must remain marked Pending until actually run and their results are captured. After each test is completed, append its evidence and update its status; do not record an expected result as an actual result.
+
+### 21.1 Test environment and baseline
+
+**Environment at the start of data replication validation**
+
+- CNPG Cluster: `postgres-ha`, namespace: `postgres`.
+- PostgreSQL instances: 3 (one primary, two replicas).
+- Primary observed: `postgres-ha-1` on `k3s-worker1`.
+- Replica 1 observed: `postgres-ha-2` on `k3s-worker2`.
+- Replica 2 observed: `postgres-ha-3` on `k3s-worker3`.
+- Kubernetes nodes: four-node K3s environment; the three PostgreSQL Pods are distributed across the three labelled worker nodes.
+- Storage: three Bound 5 GiB `local-path` PVCs (node-local storage).
+- Replication mode: asynchronous.
+- Initial cluster status: CNPG reported `Cluster in healthy state`, 3 desired/3 ready instances.
+- All three PostgreSQL Pods were `Running` with zero restarts at the recorded baseline.
+
+**Baseline commands and observed results**
+
+1. Pod placement and health:
+
+   ```bash
+   multipass exec k3s-server -- sudo k3s kubectl get pods -n postgres -o wide
+   ```
+
+   Observed:
+   - `postgres-ha-1`: Running, 1/1, zero restarts, `k3s-worker1`.
+   - `postgres-ha-2`: Running, 1/1, zero restarts, `k3s-worker2`.
+   - `postgres-ha-3`: Running, 1/1, zero restarts, `k3s-worker3`.
+
+2. CNPG cluster health and primary:
+
+   ```bash
+   multipass exec k3s-server -- sudo k3s kubectl get cluster postgres-ha -n postgres -o wide
+   ```
+
+   Observed: 3 instances, 3 Ready, status `Cluster in healthy state`, primary `postgres-ha-1`.
+
+3. Instance roles:
+
+   ```bash
+   multipass exec k3s-server -- sudo k3s kubectl get pods -n postgres -L role
+   ```
+
+   Observed: `postgres-ha-1` labelled `primary`; `postgres-ha-2` and `postgres-ha-3` labelled `replica`.
+
+4. CNPG kubectl plugin availability check:
+
+   ```bash
+   multipass exec k3s-server -- sudo k3s kubectl cnpg status postgres-ha -n postgres
+   ```
+
+   Observed: command failed with `unknown command "cnpg" for "kubectl"`. This indicates the kubectl CNPG plugin is not available in this CLI environment; it does **not** indicate an operator or database failure. Kubernetes-native commands were used for the baseline instead. The full Cluster YAML was intentionally skipped to avoid dumping a large output.
+
+### 21.2 HA-01 — Primary write replicated to both standbys
+
+**Objective:** Prove that a committed write on the primary becomes readable from each standby. This validates actual data replication, beyond merely seeing replication connections in `pg_stat_replication`.
+
+**Preconditions:**
+- CNPG reports the cluster healthy with 3/3 instances Ready.
+- Current primary is confirmed as `postgres-ha-1`.
+- The primary and both replicas are Running.
+- Database `app` and application role are available.
+
+**Step 1 — Create test table and insert a row on the primary**
+
+Command executed:
+
+```bash
+multipass exec k3s-server -- sudo k3s kubectl exec -n postgres postgres-ha-1 -- psql -U postgres -d app -c "CREATE TABLE IF NOT EXISTS ha_test (id SERIAL PRIMARY KEY, message TEXT, created_at TIMESTAMP DEFAULT NOW()); INSERT INTO ha_test (message) VALUES ('CNPG HA replication baseline test');"
+```
+
+Expected:
+- Table creation succeeds (or reports that it already exists).
+- One row is inserted on the primary.
+
+Actual output:
+- `CREATE TABLE`
+- `INSERT 0 1`
+
+**Result: PASS.** The primary accepted the table creation and one-row insert.
+
+**Step 2 — Read the row from replica 1**
+
+Command executed:
+
+```bash
+multipass exec k3s-server -- sudo k3s kubectl exec -n postgres postgres-ha-2 -- psql -U postgres -d app -c "SELECT * FROM ha_test;"
+```
+
+Expected: the inserted row is visible on replica 1 after asynchronous replication catches up.
+
+Actual result: one row returned:
+- id: `1`
+- message: `CNPG HA replication baseline test`
+- created_at: `2026-12-20 16:59:05.040267`
+
+**Result: PASS.** The inserted record was readable from `postgres-ha-2`.
+
+**Step 3 — Read the row from replica 2**
+
+Command executed:
+
+```bash
+multipass exec k3s-server -- sudo k3s kubectl exec -n postgres postgres-ha-3 -- psql -U postgres -d app -c "SELECT * FROM ha_test;"
+```
+
+Expected: the same inserted row is visible on replica 2 after asynchronous replication catches up.
+
+Actual result: user confirmed the output was the same as replica 1, showing the row with id `1` and message `CNPG HA replication baseline test`.
+
+**Result: PASS.** The inserted record was readable from `postgres-ha-3`.
+
+**HA-01 conclusion:** Primary write and read-back from both standbys succeeded. This verifies the tested row reached both replicas. It does not establish zero replication lag, synchronous durability, automatic failover, application endpoint failover, or zero data loss during a sudden primary failure. Replication remains asynchronous.
+
+### 21.3 HA-02 — Standby Pod deletion and automatic instance recovery
+
+**Objective:** Simulate loss of one standby Pod while preserving its PVC, then observe CNPG reconciliation and recovery. This is a Pod/instance recovery test, **not** a worker-node failure or storage-loss test.
+
+**Target selected at test planning:** `postgres-ha-2` (currently observed as a replica on `k3s-worker2`).
+
+**Safety conditions:**
+- Confirm the target is still a replica immediately before deletion.
+- Confirm the primary and other replica are healthy.
+- Delete only the Pod. Do not delete its PVC, PV, namespace, or worker VM.
+- If the target has become primary or the cluster is degraded, stop and reassess rather than executing the planned command.
+- Capture timestamps and outputs before, during, and after recovery.
+
+**Planned command — NOT YET EXECUTED at the time of this entry:**
+
+```bash
+multipass exec k3s-server -- sudo k3s kubectl delete pod postgres-ha-2 -n postgres
+```
+
+**Expected behavior:**
+- Kubernetes reports deletion of the selected Pod.
+- CNPG detects the missing instance and reconciles the Cluster.
+- A replacement Pod for the instance is created and becomes Ready, potentially reusing its existing PVC.
+- The primary should remain available; the other replica should remain available.
+- The recovered standby should rejoin replication and catch up.
+- The cluster should return to 3/3 Ready and healthy.
+
+**Validation after the test (to run only after the deletion is approved and performed):**
+
+```bash
+multipass exec k3s-server -- sudo k3s kubectl get pods -n postgres -o wide
+multipass exec k3s-server -- sudo k3s kubectl get cluster postgres-ha -n postgres -o wide
+multipass exec k3s-server -- sudo k3s kubectl get pvc -n postgres
+multipass exec k3s-server -- sudo k3s kubectl get pods -n postgres -L role
+```
+
+Then verify that the recovered standby can read the baseline row:
+
+```bash
+multipass exec k3s-server -- sudo k3s kubectl exec -n postgres postgres-ha-2 -- psql -U postgres -d app -c "SELECT * FROM ha_test;"
+```
+
+**Result: PENDING.** The command has been provided to the user but no deletion or recovery output has yet been reported. Do not mark this test passed until the observed recovery and data-read checks are captured.
+
+### 21.4 Remaining HA validation sequence
+
+The following tests remain planned. Execute one controlled scenario at a time, capture actual output, verify service and data afterward, and update this log before proceeding to the next destructive test.
+
+| Test ID | Scenario | Expected behavior to validate | Status |
+|---|---|---|---|
+| HA-01 | Primary write replicated to both standbys | Insert on primary is readable from both replicas | **PASS** |
+| HA-02 | Delete one standby Pod; preserve PVC | CNPG recreates/reconciles standby; primary remains available; replica catches up | **PENDING** |
+| HA-03 | Primary PostgreSQL Pod/process failure | CNPG promotes an eligible standby; service recovers; verify data and new primary | PENDING |
+| HA-04 | Standby restart/recovery and catch-up | Replica returns to streaming/healthy state without data loss | PENDING (partly covered by HA-02 if successful) |
+| HA-05 | Controlled switchover | Planned role change completes; new primary accepts writes; replicas follow | PENDING |
+| HA-06 | Worker node loss | Impacted instance is detected; surviving database service and storage/recovery behavior are measured | PENDING |
+| HA-07 | Network interruption between instances | Replication interruption/lag is detected; replication resumes after connectivity returns | PENDING |
+| HA-08 | CNPG operator interruption | Existing database processes' behavior and reconciliation after operator recovery are verified | PENDING |
+| HA-09 | Application connection through the supported database Service | Client connectivity and behavior across primary change are verified | PENDING |
+| HA-10 | Replication lag / resource pressure | Lag, alerts/observability, service impact, and recovery are measured | PENDING |
+| HA-11 | Kubernetes control-plane interruption/recovery | Management-plane outage is distinguished from database process availability | PENDING; coordinate with DR plan |
+| HA-12 | Full database-cluster outage/recovery | No-primary/all-instance outage is classified and recovery path is proven | PENDING; backup/DR prerequisite |
+
+**Execution rule:** Do not run HA-03, HA-06, HA-11, or HA-12 until the current test is complete and the recovery/data-protection implications are understood. In particular, the current asynchronous replication and node-local `local-path` volumes mean failover can involve data-loss and storage-recovery risks. Never delete PostgreSQL PVCs as part of these initial HA tests.
+
