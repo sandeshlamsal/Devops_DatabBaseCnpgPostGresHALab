@@ -46,7 +46,16 @@ Useful official references:
 
 ## 3. Target lab architecture
 
-We will use four Multipass VMs on the Intel MacBook Pro (12 CPU cores, 32 GB RAM):
+We will use four Multipass VMs on the Intel MacBook Pro. The following host specifications were checked on **19 December 2026**:
+
+| Mac host resource | Verified value |
+|---|---:|
+| CPU cores (`hw.ncpu`) | 12 |
+| Installed memory (`hw.memsize`) | 34,359,738,368 bytes (32 GiB) |
+| macOS filesystem capacity | 932 GiB |
+| Available disk space at time of check | 642 GiB |
+
+Disk availability changes as files are added or removed; recheck it before expanding the lab. These are the Mac host resources, not resources reserved exclusively for Multipass.
 
 | VM | Role | Initial planning allocation |
 |---|---|---:|
