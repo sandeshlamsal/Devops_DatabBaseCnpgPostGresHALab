@@ -1711,3 +1711,190 @@ The earlier storage exercise proved that data survived deletion and recreation o
 | Backup/restore test | Not yet performed |
 | Synchronous replication | Deferred |
 
+
+
+## 17. Three-instance PostgreSQL HA cluster — healthy and streaming replication verified (20 December 2026)
+
+This section records the successful deployment and the first direct PostgreSQL replication check. The latest user-provided output confirms all three CNPG instances are Ready, all three PVCs are Bound, and both standby servers are streaming asynchronously from the primary.
+
+### 17.1 Final lab design
+
+The four-node K3s lab consists of one control-plane VM and three PostgreSQL worker VMs. CNPG manages one PostgreSQL primary and two standby instances.
+
+```text
+Mac host (Multipass)
+|
++-- k3s-server (192.168.252.5)
+|     K3s control plane / kubectl access
+|
++-- k3s-worker1 (192.168.252.6)
+|     postgres-ha-1 — PRIMARY
+|     PVC: postgres-ha-1 — 5Gi
+|
++-- k3s-worker2 (192.168.252.7)
+|     postgres-ha-2 — STANDBY
+|     PVC: postgres-ha-2 — 5Gi
+|
++-- k3s-worker3 (192.168.252.8)
+      postgres-ha-3 — STANDBY
+      PVC: postgres-ha-3 — 5Gi
+
+PostgreSQL replication:
+  postgres-ha-1  --->  postgres-ha-2
+  postgres-ha-1  --->  postgres-ha-3
+```
+
+The worker nodes carry the label `cnpg-role=postgres-worker`. The Cluster resource uses this node selector plus required Pod anti-affinity on `kubernetes.io/hostname`, so each instance is placed on a separate worker. Each instance has its own 5Gi PVC using the `local-path` StorageClass.
+
+### 17.2 Starting the existing lab after a shutdown
+
+Run these commands on the **Mac host** (for example, in the Termius SSH session to the Mac). They start the existing Multipass VMs; they do not create new VMs.
+
+Start all four VMs:
+
+```bash
+multipass start k3s-server k3s-worker1 k3s-worker2 k3s-worker3
+```
+
+A reusable Mac-host startup script for this lab:
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+NODES=(k3s-server k3s-worker1 k3s-worker2 k3s-worker3)
+
+echo "Starting the existing K3s lab VMs..."
+multipass start "${NODES[@]}"
+
+echo
+echo "VM status:"
+multipass list
+
+echo
+echo "Waiting for all Kubernetes nodes to become Ready..."
+multipass exec k3s-server -- sudo k3s kubectl wait \
+  --for=condition=Ready nodes --all --timeout=180s
+
+echo
+echo "Kubernetes node status:"
+multipass exec k3s-server -- sudo k3s kubectl get nodes -o wide
+
+echo
+echo "CNPG operator:"
+multipass exec k3s-server -- sudo k3s kubectl get pods -n cnpg-system
+
+echo
+echo "PostgreSQL cluster:"
+multipass exec k3s-server -- sudo k3s kubectl get cluster,pods,pvc -n postgres
+
+echo
+echo "Startup checks completed."
+```
+
+Save it on the Mac, for example as `start-cnpg-lab.sh`, then run:
+
+```bash
+chmod +x start-cnpg-lab.sh
+./start-cnpg-lab.sh
+```
+
+K3s server and agent services are installed inside their respective VMs and normally start with the VMs. The script waits for Kubernetes nodes to become Ready and prints the CNPG/PostgreSQL status; it does not install or recreate the operator or database. If a VM is stopped rather than deleted, use `multipass start`. Do not run `multipass launch` for an existing VM.
+
+### 17.3 Confirmed cluster health and Pod placement
+
+Command:
+
+```bash
+multipass exec k3s-server -- sudo k3s kubectl get cluster,pods,pvc -n postgres -o wide
+```
+
+Observed Cluster status:
+
+```text
+NAME                                     AGE   INSTANCES   READY   STATUS                     PRIMARY
+cluster.postgresql.cnpg.io/postgres-ha   26m   3           3       Cluster in healthy state   postgres-ha-1
+```
+
+Observed Pods:
+
+```text
+NAME            READY   STATUS    RESTARTS   AGE   IP          NODE
+postgres-ha-1   1/1     Running   0          26m   10.42.1.4   k3s-worker1
+postgres-ha-2   1/1     Running   0          13m   10.42.3.6   k3s-worker2
+postgres-ha-3   1/1     Running   0          12m   10.42.5.8   k3s-worker3
+```
+
+Observed PVCs:
+
+```text
+NAME            STATUS   VOLUME                                     CAPACITY   ACCESS MODES   STORAGECLASS
+postgres-ha-1   Bound    pvc-1ae36a8c-e7ba-4931-a52d-618806903bbe   5Gi        RWO            local-path
+postgres-ha-2   Bound    pvc-c52a3695-264f-4ccd-a974-de4dd1338701   5Gi        RWO            local-path
+postgres-ha-3   Bound    pvc-241b9a49-011c-47c3-bb9c-8608ca88b270   5Gi        RWO            local-path
+```
+
+Interpretation:
+- CNPG reports `Cluster in healthy state`, with 3 desired and 3 ready instances.
+- All three PostgreSQL Pods are Running with zero restarts.
+- Each Pod is on a different worker, as designed.
+- All three per-instance PVCs are Bound, each requesting 5Gi.
+- This verifies Kubernetes/CNPG readiness and storage claims; replication was separately checked with PostgreSQL SQL below.
+
+### 17.4 Verify streaming replication from the primary
+
+Run this query against the primary instance, `postgres-ha-1`, in the `postgres` database:
+
+```bash
+multipass exec k3s-server -- sudo k3s kubectl exec -n postgres postgres-ha-1 -- \
+  psql -U postgres -d postgres -c \
+  "SELECT application_name, client_addr, state, sync_state FROM pg_stat_replication;"
+```
+
+Observed output:
+
+```text
+ application_name | client_addr |   state   | sync_state
+------------------+-------------+-----------+------------
+ postgres-ha-2    | 10.42.3.6   | streaming | async
+ postgres-ha-3    | 10.42.5.8   | streaming | async
+(2 rows)
+```
+
+Column meanings:
+
+| Column | Meaning |
+|---|---|
+| `application_name` | Name of the connected standby, as identified by PostgreSQL |
+| `client_addr` | Standby's Pod IP address connecting to the primary |
+| `state` | Replication connection state; `streaming` means WAL changes are actively being streamed |
+| `sync_state` | Replication acknowledgement mode; `async` means the primary does not wait for standby acknowledgement before committing |
+
+**Result:** Both standbys are connected to the primary and report `streaming`. This is direct PostgreSQL evidence of streaming replication, not merely evidence that the Pods are Running.
+
+### 17.5 Asynchronous replication caveat
+
+Both replicas currently report `sync_state = async`. This is expected because synchronous replication has not been configured in the Cluster manifest. Asynchronous replication generally allows the primary to acknowledge transactions without waiting for standby confirmation. If the primary fails abruptly, transactions not yet received by a standby may be lost during promotion.
+
+Synchronous replication and its availability/latency trade-offs are deferred to a later lab exercise. Do not describe this current configuration as zero-data-loss or synchronous HA.
+
+### 17.6 Current progress and next test
+
+| Activity | Status |
+|---|---|
+| Four-node Multipass/K3s lab | Running |
+| CNPG 1.31.0 operator | Running; Helm ownership issue remains separately documented in Section 16 |
+| Three-instance Cluster resource | Created |
+| CNPG Cluster health | Healthy; 3/3 Ready |
+| Primary identity | `postgres-ha-1` |
+| Standby identities | `postgres-ha-2`, `postgres-ha-3` |
+| One instance per worker | Verified |
+| Three 5Gi PVCs | All Bound |
+| Streaming replication | Verified for both standbys |
+| Replication mode | Asynchronous |
+| Application data insert/read replication test | Not yet completed |
+| Primary failover exercise | Not yet performed |
+| Backup and restore exercise | Not yet performed |
+| Synchronous replication | Deferred |
+
+The next planned exercise is to create a small test table and insert a row on the primary, then query a standby to verify that the row has replicated. That write/read test has **not** yet been confirmed completed. After that, inspect CNPG primary/standby services and plan a controlled failover exercise. Do not delete PostgreSQL PVCs during these tests.
