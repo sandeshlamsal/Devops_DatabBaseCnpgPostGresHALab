@@ -1269,3 +1269,21 @@ postgres   Active   10h
 ```
 
 **Result:** PASS — the `postgres` namespace exists and is Active. This namespace is the intended location for the PostgreSQL Cluster resource and its database Pods.
+
+
+### 14.5 CNPG operator Pod readiness check
+
+Command (run on the Mac host):
+
+```bash
+multipass exec k3s-server -- sudo k3s kubectl get pods -n cnpg-system -o wide
+```
+
+Verified output:
+
+```text
+NAME                                       READY   STATUS    RESTARTS   AGE   IP          NODE          NOMINATED NODE   READINESS GATES
+cnpg-controller-manager-7ddcbd45c5-54zn4   1/1     Running   0          10h   10.42.3.3   k3s-worker2   <none>           <none>
+```
+
+**Result:** PASS — the CNPG controller manager is Ready (1/1), Running, with zero restarts at the time of this check. The operator Pod is currently scheduled on `k3s-worker2`. This is separate from the three PostgreSQL database instances we will deploy in the `postgres` namespace.
