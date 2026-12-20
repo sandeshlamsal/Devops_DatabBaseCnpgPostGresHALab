@@ -2,8 +2,7 @@
 
 A hands-on learning lab to build, operate, break, and recover a highly available PostgreSQL cluster on Kubernetes using **K3s**, **CloudNativePG (CNPG)**, **Multipass**, and **Argo CD GitOps**.
 
-> **Status:** Planning / not deployed yet  
-> This README records the target architecture and implementation plan. Commands, manifests, resource sizing, and version selections will be added and validated as we build each phase.
+> **Status:** Kubernetes lab build in progress (19 December 2026). The K3s server and two workers are running and all three nodes are currently `Ready`. Worker 3 has not yet been created. CloudNativePG and PostgreSQL are not installed yet. This README distinguishes verified setup from planned architecture.
 
 ## 1. Goals
 
@@ -119,12 +118,13 @@ We will implement one phase at a time and record the exact commands, configurati
 
 ### Phase 1 — Rebuild the Kubernetes lab
 
-- [ ] Check Multipass, Tailscale, and available Mac resources.
-- [ ] Create the four Ubuntu VMs.
-- [ ] Install K3s on the server VM.
-- [ ] Join all three worker VMs.
-- [ ] Verify all nodes are `Ready`.
-- [ ] Record VM addresses, CPU, memory, and Kubernetes version.
+- [x] Check Multipass and available Mac resources.
+- [ ] Create the fourth Ubuntu VM (`k3s-worker3`).
+- [x] Create `k3s-server`, `k3s-worker1`, and `k3s-worker2` Ubuntu 24.04 VMs.
+- [x] Install K3s on the server VM.
+- [x] Join `k3s-worker1` and `k3s-worker2` to the cluster.
+- [x] Verify the server and both joined workers are `Ready`.
+- [x] Record current VM addresses, allocations, and Kubernetes version.
 
 ### Phase 2 — Prepare Kubernetes storage and namespaces
 
@@ -267,4 +267,75 @@ The Mac must be powered on, awake, and connected to Tailscale. We will not expos
 
 ---
 
-**Next step:** Start Phase 1 by checking the Mac and Multipass environment, then create the four VMs and rebuild K3s.
+**Next step:** Create `k3s-worker3`, join it to the existing K3s cluster, and verify that all four nodes are `Ready`. Then proceed to storage and CloudNativePG installation.
+
+
+## 10. Current build progress and verified configuration (19 December 2026)
+
+This section records what has actually been created and verified so far. The values below are from the current lab session; do not treat planned resources as deployed.
+
+### Mac host and Multipass
+
+| Item | Verified value |
+|---|---|
+| Host | Intel MacBook Pro |
+| CPU | 12 logical CPU cores |
+| Installed RAM | 32 GiB |
+| macOS filesystem | 932 GiB |
+| Available disk at initial check | 642 GiB |
+| Multipass | 1.17.2+mac (client and daemon matched) |
+
+### VMs created so far
+
+| VM | Current private IP | State | Allocation | K3s status |
+|---|---|---|---|---|
+| `k3s-server` | `192.168.252.5` | Running | 2 vCPU, 3 GB RAM, 20 GB disk | `Ready`, control plane |
+| `k3s-worker1` | `192.168.252.6` | Running | 2 vCPU, 4 GB RAM, 20 GB disk | `Ready`, worker |
+| `k3s-worker2` | `192.168.252.7` | Running | 2 vCPU, 4 GB RAM, 20 GB disk | `Ready`, worker |
+| `k3s-worker3` | Not created yet | — | Planned: 2 vCPU, 4 GB RAM, 20 GB disk | Not joined |
+
+The K3s version reported by all three registered nodes is `v1.37.4+k3s1`. The server runs Ubuntu 24.04.5 LTS; the workers were launched from the Ubuntu 24.04 LTS image.
+
+### Verified Kubernetes node output
+
+The following was observed after worker 2 joined:
+
+```text
+NAME          STATUS   ROLES           VERSION
+k3s-server    Ready    control-plane   v1.37.4+k3s1
+k3s-worker1   Ready    <none>          v1.37.4+k3s1
+k3s-worker2   Ready    <none>          v1.37.4+k3s1
+```
+
+The workers use the K3s server at `https://192.168.252.5:6443` to join. The K3s node token is stored on the server at `/var/lib/rancher/k3s/server/node-token`; retrieve it when needed and keep it secret. Never add the token to this repository, chat messages, shell transcripts committed to Git, or manifests.
+
+### PostgreSQL placement and HA design
+
+PostgreSQL will run **inside Kubernetes Pods on the three worker nodes**. It will not be installed directly on the Mac or on the K3s control-plane VM. CloudNativePG will manage the PostgreSQL Pods and their database roles.
+
+Target placement once worker 3 exists:
+
+| Kubernetes worker | Planned PostgreSQL workload |
+|---|---|
+| `k3s-worker1` | One PostgreSQL instance (primary or standby) |
+| `k3s-worker2` | One PostgreSQL instance (primary or standby) |
+| `k3s-worker3` | One PostgreSQL instance (primary or standby) |
+
+The intended CNPG cluster size is three instances: one primary and two streaming standby replicas. The primary is **not permanently assigned to worker 1**; it may be on any eligible worker. CNPG manages role changes and the `-rw` service follows the active primary. The `-ro` service is intended for read-only connections to eligible instances.
+
+We will configure scheduling constraints (such as pod anti-affinity or topology spread) so that the three database instances are spread across the three workers. This placement is a target, not yet a verified deployment. Each database instance will have its own PVC. With the initial K3s local-path provisioner, those volumes are node-local; a Pod being rescheduled does not make its old local data automatically available on another worker.
+
+### Current completion checklist
+
+- [x] Multipass 1.17.2 client and daemon version checked.
+- [x] Mac CPU, memory, and disk capacity recorded.
+- [x] Ubuntu 24.04 K3s server VM created and verified.
+- [x] K3s server installed and control-plane node reached `Ready`.
+- [x] Worker 1 VM created, joined, and reached `Ready`.
+- [x] Worker 2 VM created, joined, and reached `Ready`.
+- [ ] Worker 3 VM created and joined.
+- [ ] All four Kubernetes nodes verified `Ready`.
+- [ ] StorageClass and PVC behavior tested.
+- [ ] CloudNativePG operator installed.
+- [ ] Three-instance PostgreSQL cluster deployed and replication verified.
+
