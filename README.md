@@ -2610,36 +2610,35 @@ Actual result: user confirmed the output was the same as replica 1, showing the 
 - If the target has become primary or the cluster is degraded, stop and reassess rather than executing the planned command.
 - Capture timestamps and outputs before, during, and after recovery.
 
-**Planned command — NOT YET EXECUTED at the time of this entry:**
+**Executed command:**
 
 ```bash
 multipass exec k3s-server -- sudo k3s kubectl delete pod postgres-ha-2 -n postgres
 ```
 
-**Expected behavior:**
-- Kubernetes reports deletion of the selected Pod.
-- CNPG detects the missing instance and reconciles the Cluster.
-- A replacement Pod for the instance is created and becomes Ready, potentially reusing its existing PVC.
-- The primary should remain available; the other replica should remain available.
-- The recovered standby should rejoin replication and catch up.
-- The cluster should return to 3/3 Ready and healthy.
+Kubernetes confirmed: `pod "postgres-ha-2" deleted from postgres namespace`.
 
-**Validation after the test (to run only after the deletion is approved and performed):**
+**Observed recovery evidence:**
+
+1. Immediately after deletion, `postgres-ha-2` was recreated on `k3s-worker2` with a new Pod IP (`10.42.3.7`, previously `10.42.3.6`). The original primary `postgres-ha-1` remained Running.
+2. Cluster status returned/reported `INSTANCES=3`, `READY=3`, `STATUS=Cluster in healthy state`, `PRIMARY=postgres-ha-1`.
+3. Pod-role check showed all three Pods Running: `postgres-ha-1` primary, `postgres-ha-2` replica, and `postgres-ha-3` replica.
+4. The recovered replica returned the original baseline row from `ha_test`: ID `1`, message `CNPG HA replication baseline test`, created at `2026-12-20 16:59:05.040267`.
+5. Querying `pg_stat_replication` on `postgres-ha-1` showed both `postgres-ha-2` (`10.42.3.7`) and `postgres-ha-3` (`10.42.5.8`) in `streaming` state with `async` sync mode.
+
+**Commands used for validation:**
 
 ```bash
 multipass exec k3s-server -- sudo k3s kubectl get pods -n postgres -o wide
 multipass exec k3s-server -- sudo k3s kubectl get cluster postgres-ha -n postgres -o wide
-multipass exec k3s-server -- sudo k3s kubectl get pvc -n postgres
 multipass exec k3s-server -- sudo k3s kubectl get pods -n postgres -L role
-```
-
-Then verify that the recovered standby can read the baseline row:
-
-```bash
 multipass exec k3s-server -- sudo k3s kubectl exec -n postgres postgres-ha-2 -- psql -U postgres -d app -c "SELECT * FROM ha_test;"
+multipass exec k3s-server -- sudo k3s kubectl exec -n postgres postgres-ha-1 -- psql -U postgres -d postgres -c "SELECT application_name, client_addr, state, sync_state FROM pg_stat_replication;"
 ```
 
-**Result: PENDING.** The command has been provided to the user but no deletion or recovery output has yet been reported. Do not mark this test passed until the observed recovery and data-read checks are captured.
+**Result: PASS.** CNPG reconciled the deleted standby Pod; the primary identity remained unchanged; the cluster was healthy at 3/3 Ready; the recovered standby served the expected test row; and both replicas re-established asynchronous streaming replication.
+
+**Scope/limitations:** This validates deletion and recreation of one standby Pod while its PVC and worker node remain available. It does not validate worker-node/disk loss, primary failover, synchronous replication, zero RPO, or application-level connection failover.
 
 ### 21.4 Remaining HA validation sequence
 
@@ -2648,7 +2647,7 @@ The following tests remain planned. Execute one controlled scenario at a time, c
 | Test ID | Scenario | Expected behavior to validate | Status |
 |---|---|---|---|
 | HA-01 | Primary write replicated to both standbys | Insert on primary is readable from both replicas | **PASS** |
-| HA-02 | Delete one standby Pod; preserve PVC | CNPG recreates/reconciles standby; primary remains available; replica catches up | **PENDING** |
+| HA-02 | Delete one standby Pod; preserve PVC | CNPG recreates/reconciles standby; primary remains available; replica catches up | **PASS** |
 | HA-03 | Primary PostgreSQL Pod/process failure | CNPG promotes an eligible standby; service recovers; verify data and new primary | PENDING |
 | HA-04 | Standby restart/recovery and catch-up | Replica returns to streaming/healthy state without data loss | PENDING (partly covered by HA-02 if successful) |
 | HA-05 | Controlled switchover | Planned role change completes; new primary accepts writes; replicas follow | PENDING |
