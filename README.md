@@ -2,7 +2,7 @@
 
 A hands-on learning lab to build, operate, break, and recover a highly available PostgreSQL cluster on Kubernetes using **K3s**, **CloudNativePG (CNPG)**, **Multipass**, and **Argo CD GitOps**.
 
-> **Status:** Kubernetes foundation complete (19 December 2026). All four K3s nodes are `Ready`. Storage validation is complete: the default StorageClass and provisioner are verified, the 1 GiB test PVC is Bound, and the marker file remained readable after deleting and manually recreating the standalone test Pod using the same PVC. All four storage test cases (ST-01 through ST-04) passed. CloudNativePG operator 1.31.0 is running in `cnpg-system`; its Deployment rollout succeeded and CNPG CRDs are registered. The PostgreSQL database cluster has not yet been created. The Helm release installation attempt is blocked by an existing ConfigMap ownership conflict; the origin of the pre-existing operator resources has not yet been established. This README distinguishes verified setup from planned architecture.
+> **Current status (20 December 2026):** The Kubernetes foundation and storage validation are complete. All four K3s nodes are `Ready`. CloudNativePG operator 1.31.0 is running in `cnpg-system`, and its CRDs are registered. The PostgreSQL CNPG Cluster resource `postgres-ha` **has been created successfully** in namespace `postgres`. It has three PostgreSQL instances (one primary and two standbys); all three Pods are `Running`, all three 5 GiB PVCs are `Bound`, and CNPG reports `Cluster in healthy state` with 3/3 instances ready. Streaming replication from the primary to both standbys has been verified in asynchronous mode. Full HA failure testing and DR backup/restore validation are still pending. The Helm release installation attempt remains blocked by an existing ConfigMap ownership conflict; the running operator is not confirmed as Helm-managed. This README distinguishes verified setup from planned architecture and tests.
 
 ## 1. Goals
 
@@ -1451,7 +1451,7 @@ Official references:
 
 ## 16. CloudNativePG (CNPG) setup and first PostgreSQL HA cluster — 20 December 2026
 
-This section records the CNPG work completed after the Cluster API field-reference checks in Section 15. It distinguishes resources that were actually created from checks and design decisions. **The PostgreSQL Cluster custom resource has been created, but its readiness and actual Pod placement still need to be checked.**
+This section records the CNPG work completed after the Cluster API field-reference checks in Section 15. At the time this section was first written, the PostgreSQL Cluster custom resource had been created and readiness/Pod placement checks were still pending. Those subsequent checks are documented in Section 17: the cluster is healthy with three Ready instances, and the primary/standby placement and asynchronous streaming replication have been verified.
 
 ### 16.1 Lab goal and architecture
 
