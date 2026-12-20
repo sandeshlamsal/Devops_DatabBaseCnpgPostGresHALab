@@ -1164,3 +1164,61 @@ User-confirmed result: **Rolled out** (successful rollout).
 **Important operational decision:** Do not force Helm ownership metadata onto `cnpg-default-monitoring`, delete the ConfigMap, or reinstall the operator until its origin and current ownership are understood. The operator is already running and the CRDs are registered, so proceed with read-only checks and the PostgreSQL cluster preparation without disturbing the existing operator installation.
 
 **Next phase:** Inspect the operator's installation metadata and current configuration as needed, then create a three-instance CNPG `Cluster` resource in the existing `postgres` namespace. Validate storage capacity and scheduling before applying it. PostgreSQL deployment and HA/failover tests remain pending.
+
+
+## 14. Step 9 — Kubernetes Node Capacity and Current Usage
+
+After restarting the lab, all four Multipass instances were confirmed Running:
+
+```text
+k3s-server   Running   192.168.252.5
+k3s-worker1  Running   192.168.252.6
+k3s-worker2  Running   192.168.252.7
+k3s-worker3  Running   192.168.252.8
+```
+
+### 14.1 Allocatable resources
+
+Command (run on the Mac host):
+
+```bash
+multipass exec k3s-server -- sudo k3s kubectl get nodes -o custom-columns=NAME:.metadata.name,CPU:.status.allocatable.cpu,MEMORY:.status.allocatable.memory
+```
+
+Verified output:
+
+```text
+NAME          CPU   MEMORY
+k3s-server    2     3037820Ki
+k3s-worker1   2     4003700Ki
+k3s-worker2   2     4003700Ki
+k3s-worker3   2     4003700Ki
+```
+
+Each node has 2 allocatable CPUs. The server has about 2.9 GiB allocatable memory; each worker has about 3.8 GiB. This is Kubernetes allocatable capacity, not current free memory.
+
+### 14.2 Current resource usage
+
+Command (run on the Mac host):
+
+```bash
+multipass exec k3s-server -- sudo k3s kubectl top nodes
+```
+
+Verified output:
+
+```text
+NAME          CPU(cores)   CPU(%)   MEMORY(bytes)   MEMORY(%)
+k3s-server    40m          2%       1044Mi          35%
+k3s-worker1   10m          0%       334Mi           8%
+k3s-worker2   11m          0%       364Mi           9%
+k3s-worker3   8m           0%       344Mi           8%
+```
+
+Interpretation:
+- The control-plane node currently uses more memory because it runs Kubernetes control-plane services.
+- The three worker nodes currently have relatively low resource usage.
+- Plan to schedule the three PostgreSQL instances on the worker nodes, keeping the control-plane node available for cluster management.
+- Use both allocatable capacity and live usage when setting PostgreSQL resource requests and limits. These usage figures are a snapshot and can change.
+
+**Status:** Step 9.1 (allocatable capacity) PASS; Step 9.2 (current node usage) PASS. Next: plan PostgreSQL instance resource requests/limits and placement before creating the CNPG Cluster resource.
