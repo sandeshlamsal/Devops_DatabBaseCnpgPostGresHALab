@@ -1251,3 +1251,21 @@ Interpretation:
 - For the PostgreSQL HA lab, we intend to place the three database instances on the three worker nodes. We will configure and verify placement explicitly rather than assume Kubernetes will spread them automatically.
 
 **Status:** Step 10 taint inspection PASS. All four nodes report no taints.
+
+
+### 14.4 PostgreSQL namespace recheck before database deployment
+
+Command (run on the Mac host):
+
+```bash
+multipass exec k3s-server -- sudo k3s kubectl get namespace postgres
+```
+
+Verified output:
+
+```text
+NAME       STATUS   AGE
+postgres   Active   10h
+```
+
+**Result:** PASS — the `postgres` namespace exists and is Active. This namespace is the intended location for the PostgreSQL Cluster resource and its database Pods.
