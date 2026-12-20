@@ -1447,3 +1447,267 @@ Official references:
 - [CloudNativePG 1.31 scheduling](https://cloud-native-pg.io/docs/1.31/scheduling/)
 - [CloudNativePG 1.31 resource management](https://cloud-native-pg.io/docs/1.31/resource_management/)
 - [CloudNativePG 1.31 storage](https://cloud-native-pg.io/docs/1.31/storage/)
+
+
+## 16. CloudNativePG (CNPG) setup and first PostgreSQL HA cluster — 20 December 2026
+
+This section records the CNPG work completed after the Cluster API field-reference checks in Section 15. It distinguishes resources that were actually created from checks and design decisions. **The PostgreSQL Cluster custom resource has been created, but its readiness and actual Pod placement still need to be checked.**
+
+### 16.1 Lab goal and architecture
+
+The first CNPG use case is a three-instance PostgreSQL cluster:
+
+- One PostgreSQL primary and two standby instances, managed by CNPG.
+- Three instances targeted across the three worker nodes.
+- Persistent storage requested separately for each instance.
+- CNPG-managed PostgreSQL replication and instance recovery/failover.
+- Application database name: `app`.
+- Application database owner: `app`.
+- CNPG operator namespace: `cnpg-system`.
+- PostgreSQL Cluster namespace: `postgres`.
+
+The three-instance design is a lab exercise, not a production sizing recommendation. The K3s control-plane node is not selected for PostgreSQL because the worker nodes carry the custom label used by the Cluster manifest.
+
+### 16.2 Helm and CNPG operator investigation
+
+Helm was installed inside the `k3s-server` VM and verified:
+
+```bash
+multipass exec k3s-server -- helm version
+```
+
+Observed Helm version: `v3.22.2`.
+
+The official CNPG Helm repository was added and updated. The chart search showed chart `0.30.0` for operator application version `1.31.0`.
+
+The Helm install was attempted with the K3s kubeconfig and the `cnpg-system` namespace. Helm stopped because a ConfigMap named `cnpg-default-monitoring` already existed without Helm release ownership metadata. The ConfigMap was inspected and found to exist in `cnpg-system`; its original creator/owner was not established. **It was not deleted, forcibly adopted, or modified to fake Helm ownership.**
+
+Read-only inspection showed that an operator was already running:
+
+- Deployment: `cnpg-controller-manager` in `cnpg-system`.
+- Image: `ghcr.io/cloudnative-pg/cloudnative-pg:1.31.0`.
+- Operator Pod reached `1/1 Running`, with zero restarts, on `k3s-worker2`.
+- CNPG CRDs, including `clusters.postgresql.cnpg.io`, were registered.
+- Deployment rollout status completed successfully.
+
+**Important installation status:** the operator is running and the CRDs are registered, but the attempted Helm release installation did not complete. The original installation method of the already-running operator remains unknown. Do not claim that Helm manages this operator release.
+
+Useful checks:
+
+```bash
+multipass exec k3s-server -- sudo k3s kubectl get pods,deployments,services -n cnpg-system
+multipass exec k3s-server -- sudo k3s kubectl get crds | grep cnpg
+multipass exec k3s-server -- sudo k3s kubectl get deployment cnpg-controller-manager -n cnpg-system -o jsonpath='{.spec.template.spec.containers[*].image}{"\\n"}'
+multipass exec k3s-server -- sudo k3s kubectl rollout status deployment/cnpg-controller-manager -n cnpg-system
+```
+
+### 16.3 Capacity and worker scheduling preparation
+
+The four-node K3s cluster was checked for allocatable capacity and current usage. Each node has two allocatable CPUs. The control-plane node has less allocatable memory than the workers; the workers each have approximately 3.8 GiB allocatable memory. At the time of inspection, worker CPU and memory usage were low.
+
+The node taint check showed no taints on the four nodes. The worker nodes were labelled for PostgreSQL scheduling with:
+
+```text
+cnpg-role=postgres-worker
+```
+
+The label is a Kubernetes scheduling selector only; it does not itself install CNPG, reserve resources, create storage, enable replication, or guarantee that instances are spread across workers. The Cluster manifest combines the label selector with required Pod anti-affinity to target one instance per worker hostname.
+
+Check labels and actual placement with:
+
+```bash
+multipass exec k3s-server -- sudo k3s kubectl get nodes -L cnpg-role
+multipass exec k3s-server -- sudo k3s kubectl get pods -n postgres -o wide
+```
+
+### 16.4 PostgreSQL namespace
+
+The database namespace was created and verified:
+
+```bash
+multipass exec k3s-server -- sudo k3s kubectl create namespace postgres
+multipass exec k3s-server -- sudo k3s kubectl get namespace postgres
+```
+
+Observed status: `Active`.
+
+### 16.5 Application credentials Secret
+
+A Kubernetes Secret named `app-db-secret` was created in namespace `postgres`. It contains two keys: `username` and `password`. The username is `app`.
+
+The initial password used during the first creation was weak and was then replaced using a locally supplied stronger password with a client-side dry-run piped to `kubectl apply`. The actual password is intentionally not recorded in this README, this chat documentation, or any source-controlled manifest.
+
+The Secret was verified without printing its contents:
+
+```bash
+multipass exec k3s-server -- sudo k3s kubectl get secret app-db-secret -n postgres
+```
+
+Observed result: Secret exists, type `Opaque`, with `DATA 2`.
+
+Security reminders:
+- Never paste the password into chat, terminal screenshots, issue trackers, or Git.
+- Do not commit Secret YAML containing a real password.
+- If the password is ever exposed, rotate it.
+- The Cluster manifest references the Secret by name; it does not contain the password.
+
+### 16.6 PostgreSQL Cluster manifest created on the Mac
+
+A local file named `postgres-cluster.yaml` was created on the Mac host (not inside the Ubuntu VM). Its reviewed content was:
+
+```yaml
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: postgres-ha
+  namespace: postgres
+spec:
+  instances: 3
+
+  bootstrap:
+    initdb:
+      database: app
+      owner: app
+      secret:
+        name: app-db-secret
+      encoding: UTF8
+      dataChecksums: true
+
+  storage:
+    storageClass: local-path
+    size: 5Gi
+
+  resources:
+    requests:
+      cpu: "250m"
+      memory: "512Mi"
+    limits:
+      cpu: "1"
+      memory: "1Gi"
+
+  affinity:
+    enablePodAntiAffinity: true
+    podAntiAffinityType: required
+    topologyKey: kubernetes.io/hostname
+    nodeSelector:
+      cnpg-role: postgres-worker
+```
+
+Configuration notes:
+
+- `instances: 3`: asks CNPG to manage three PostgreSQL instances.
+- `bootstrap.initdb`: initializes a new database cluster.
+- `database` and `owner`: create the initial application database and its owner.
+- `secret.name`: points to the credentials Secret in the same namespace.
+- `dataChecksums: true`: enables data-page checksums for corruption detection.
+- `storage.size: 5Gi`: requests 5 GiB for each instance; three instances request approximately 15 GiB total.
+- `storageClass: local-path`: uses the K3s default local-path provisioner explicitly.
+- Resource requests and limits apply to each PostgreSQL instance Pod.
+- `nodeSelector`: limits PostgreSQL Pods to nodes labelled `cnpg-role=postgres-worker`.
+- `podAntiAffinityType: required` with hostname topology prevents two cluster instances from sharing one node. If fewer than three eligible workers are available, an instance may remain Pending rather than being co-located.
+
+### 16.7 Server-side dry-run validation
+
+The manifest was validated against the Kubernetes API and installed CNPG CRD without persisting the resource:
+
+```bash
+multipass exec k3s-server -- sudo k3s kubectl apply \\
+  --dry-run=server -f - < postgres-cluster.yaml
+```
+
+Observed output:
+
+```text
+cluster.postgresql.cnpg.io/postgres-ha created (server dry run)
+Warning: This cluster has no synchronous replication configured. A primary failure can cause data loss for transactions not yet replicated. Consider configuring .spec.postgresql.synchronous to protect against data loss.
+```
+
+Interpretation:
+- Server-side schema/admission validation succeeded.
+- The `created (server dry run)` message means the object was not persisted by this command.
+- CNPG warned that synchronous replication was not configured. The initial lab configuration therefore uses asynchronous replication; a primary failure can result in loss of transactions not yet received by a standby.
+- Synchronous replication is intentionally left for a later dedicated exercise. The warning is important and must not be mistaken for a validation failure.
+
+### 16.8 Cluster resource applied
+
+The manifest was then applied for real:
+
+```bash
+multipass exec k3s-server -- sudo k3s kubectl apply -f - < postgres-cluster.yaml
+```
+
+Observed output:
+
+```text
+Warning: This cluster has no synchronous replication configured. A primary failure can cause data loss for transactions not yet replicated. Consider configuring .spec.postgresql.synchronous to protect against data loss.
+cluster.postgresql.cnpg.io/postgres-ha created
+```
+
+**Current confirmed state:** Kubernetes accepted and created the CNPG Cluster custom resource `postgres-ha` in namespace `postgres`. This output alone does not prove that all three PostgreSQL instances are ready, that PVCs are Bound, that replication is healthy, or that each Pod is on a different worker.
+
+### 16.9 Next verification steps — not yet completed
+
+Run the following one at a time and record the actual outputs:
+
+1. Check CNPG Cluster status:
+
+```bash
+multipass exec k3s-server -- sudo k3s kubectl get cluster -n postgres
+```
+
+2. Inspect PostgreSQL Pods and their node placement:
+
+```bash
+multipass exec k3s-server -- sudo k3s kubectl get pods -n postgres -o wide
+```
+
+3. Inspect PVC provisioning:
+
+```bash
+multipass exec k3s-server -- sudo k3s kubectl get pvc -n postgres
+```
+
+4. Inspect CNPG Cluster details and events if readiness is delayed:
+
+```bash
+multipass exec k3s-server -- sudo k3s kubectl describe cluster postgres-ha -n postgres
+```
+
+Do not proceed to failover testing until the cluster is healthy and replication is confirmed. Do not delete PostgreSQL PVCs as part of troubleshooting.
+
+### 16.10 Storage and availability caveats
+
+The K3s `local-path` StorageClass uses node-local storage and has reclaim policy `Delete`. Each PostgreSQL instance receives its own PVC. PostgreSQL replication copies database changes between instances; it does not turn local disks into shared storage.
+
+The earlier storage exercise proved that data survived deletion and recreation of a test Pod while reusing the same PVC. It did **not** prove recovery after loss of the worker or its local disk. For this CNPG lab:
+- Do not casually delete the Cluster or its PVCs.
+- A Pod restart and a worker/disk loss are different failure scenarios.
+- Backups and restore testing will be needed for disaster recovery.
+- Required anti-affinity may leave a replica Pending if a worker is unavailable.
+- Asynchronous replication can lose recently committed transactions during failover.
+
+### 16.11 Activity status summary
+
+| Activity | Status |
+|---|---|
+| Helm installed and version checked | Completed |
+| CNPG chart repository added and updated | Completed |
+| Helm install attempt | Blocked by pre-existing ConfigMap ownership conflict |
+| CNPG 1.31.0 operator found running | Verified |
+| CNPG CRDs registered | Verified |
+| Operator rollout | Completed |
+| Worker capacity and taints checked | Completed |
+| PostgreSQL worker labels prepared | Checked previously |
+| `postgres` namespace | Created |
+| `app-db-secret` | Created and verified |
+| `postgres-cluster.yaml` | Created and reviewed |
+| Server-side dry-run validation | Passed with asynchronous-replication warning |
+| `postgres-ha` Cluster resource | Created |
+| Three PostgreSQL instances ready | Not yet verified |
+| PVCs Bound | Not yet verified |
+| One instance per worker | Not yet verified |
+| Replication health | Not yet verified |
+| Failover test | Not yet performed |
+| Backup/restore test | Not yet performed |
+| Synchronous replication | Deferred |
+
