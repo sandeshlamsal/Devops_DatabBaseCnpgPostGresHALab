@@ -2,7 +2,7 @@
 
 A hands-on learning lab to build, operate, break, and recover a highly available PostgreSQL cluster on Kubernetes using **K3s**, **CloudNativePG (CNPG)**, **Multipass**, and **Argo CD GitOps**.
 
-> **Status:** Kubernetes foundation complete (19 December 2026). The K3s server and all three workers are running and all four nodes are `Ready`. Storage validation is next. CloudNativePG and PostgreSQL are not installed yet. This README distinguishes verified setup from planned architecture.
+> **Status:** Kubernetes foundation complete (19 December 2026). All four K3s nodes are `Ready`. Storage validation is in progress: the default StorageClass and provisioner are verified, the `storage-test` namespace and 1 GiB test PVC exist, and the PVC is awaiting a Pod consumer. CloudNativePG and PostgreSQL are not installed yet. This README distinguishes verified setup from planned architecture.
 
 ## 1. Goals
 
@@ -130,8 +130,12 @@ We will implement one phase at a time and record the exact commands, configurati
 
 - [x] Inspect available StorageClasses.
 - [x] Confirm the K3s local-path provisioner is running.
-- [ ] Create the `postgres` namespace (not yet created; the isolated `storage-test` namespace is used for validation).
-- [ ] Complete PVC provisioning and binding test (PVC created; waiting for a Pod consumer).
+- [x] Create the isolated `storage-test` namespace for the storage experiment.
+- [x] Create the 1 GiB `postgres-storage-test` PVC in `storage-test`.
+- [ ] Create a test Pod that mounts the PVC to trigger `WaitForFirstConsumer` provisioning.
+- [ ] Verify the test Pod is `Running` and the PVC becomes `Bound`.
+- [ ] Write a test file, recreate the Pod, and verify the file persists on the PVC.
+- [ ] Create the application `postgres` namespace after the storage test is complete.
 - [x] Document the initial node-local storage behavior and limitations.
 
 ### Phase 3 — Install CloudNativePG
@@ -267,7 +271,7 @@ The Mac must be powered on, awake, and connected to Tailscale. We will not expos
 
 ---
 
-**Next step:** Complete the test PVC provisioning check by creating a Pod that mounts it, then verify the PVC becomes `Bound` before installing CloudNativePG.
+**Next step:** Create the storage test Pod, verify the PVC becomes `Bound`, and test file persistence. Create the `postgres` namespace after the storage test passes.
 
 
 ## 10. Current build progress and verified configuration (19 December 2026)
@@ -336,7 +340,12 @@ We will configure scheduling constraints (such as pod anti-affinity or topology 
 - [x] Worker 2 VM created, joined, and reached `Ready`.
 - [x] Worker 3 VM created, joined, and reached `Ready` (`192.168.252.8`).
 - [x] All four Kubernetes nodes verified `Ready` with K3s `v1.37.4+k3s1`.
-- [x] Default StorageClass and local-path provisioner inspected; test PVC created (binding test still in progress).
+- [x] Default StorageClass and local-path provisioner inspected.
+- [x] Isolated `storage-test` namespace created.
+- [x] 1 GiB test PVC `postgres-storage-test` created.
+- [ ] Test Pod created and PVC reaches `Bound`.
+- [ ] Persistence verified by recreating the test Pod.
+- [ ] Application `postgres` namespace created.
 - [ ] CloudNativePG operator installed.
 - [ ] Three-instance PostgreSQL cluster deployed and replication verified.
 
