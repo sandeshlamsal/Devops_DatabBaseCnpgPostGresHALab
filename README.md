@@ -2,7 +2,7 @@
 
 A hands-on learning lab to build, operate, break, and recover a highly available PostgreSQL cluster on Kubernetes using **K3s**, **CloudNativePG (CNPG)**, **Multipass**, and **Argo CD GitOps**.
 
-> **Current status (20 December 2026):** The four-node K3s foundation and storage validation are complete. CNPG operator 1.31.0 is running in `cnpg-system`; its CRDs are registered. The three-instance PostgreSQL Cluster `postgres-ha` is healthy (3/3 Ready), with three 5 GiB PVCs Bound. HA-01 (write replication to both standbys), HA-02 (standby Pod recreation), and HA-03 (primary Pod deletion/automatic failover controlled retry) have passed, with the first HA-03 attempt retained as an unexplained-instability investigation. HA-05 planned switchover has changed the primary from `postgres-ha-2` to `postgres-ha-1`; post-switchover replication and write validation are still in progress. Replication is asynchronous. Backup/restore and DR validation remain pending; continuous backup is not configured. The Helm release installation attempt remains blocked by an existing ConfigMap ownership conflict, so the running operator is not confirmed as Helm-managed. Lab-verified behavior is distinguished from production design and planned tests.
+> **Current status (20 December 2026):** The four-node K3s foundation and storage validation are complete. CNPG operator 1.31.0 is running in `cnpg-system`; its CRDs are registered. The three-instance PostgreSQL Cluster `postgres-ha` is healthy (3/3 Ready), with three 5 GiB PVCs Bound. HA-01 (write replication to both standbys), HA-02 (standby Pod recreation), and HA-03 (primary Pod deletion/automatic failover controlled retry) have passed, with the first HA-03 attempt retained as an unexplained-instability investigation. HA-05 controlled switchover core validation has passed: primary changed to `postgres-ha-1`, both standbys resumed asynchronous streaming, a new write (ID 134) was read from both standbys, and all three instances reported OK. CNPG read/write Service and application reconnection checks remain pending. Replication is asynchronous. Backup/restore and DR validation remain pending; continuous backup is not configured. The Helm release installation attempt remains blocked by an existing ConfigMap ownership conflict, so the running operator is not confirmed as Helm-managed. Lab-verified behavior is distinguished from production design and planned tests.
 
 ## 1. Goals
 
@@ -173,7 +173,7 @@ We will implement one phase at a time and record the exact commands, configurati
 - [x] Record primary/standby roles and replication state before HA exercises.
 - [x] Delete a standby Pod and verify its recreation/recovery (HA-02).
 - [x] Delete the primary Pod and verify automatic promotion, replacement, and replicated post-failover write (HA-03 controlled retry; first attempt had unexplained instability).
-- [ ] Complete post-switchover replication and write checks (HA-05 currently in progress).
+- [x] Complete HA-05 controlled switchover core checks: both standbys streaming, new-primary write, read-back from both standbys, and final 3/3 instance status.
 - [ ] Verify the `-rw` service and application reconnection during role changes.
 - [ ] Stop a worker VM and observe Kubernetes scheduling, database health, and node-local storage behavior.
 - [ ] Restore the worker and verify replica/storage recovery.
@@ -277,7 +277,7 @@ The Mac must be powered on, awake, and connected to Tailscale. We will not expos
 
 ---
 
-**Current next step:** Finish HA-05 post-switchover validation by checking streaming replication from the new primary and verifying a write/read across both standbys. Then update the test record before selecting the next HA scenario.
+**Current next step:** Verify that the CNPG read/write Service (`postgres-ha-rw`) points to the new primary, then test client connectivity/reconnection as the separate HA-09 application-connectivity exercise.
 
 
 ## 10. Current build progress and verified configuration (19 December 2026)
@@ -2649,7 +2649,7 @@ The following tests remain planned. Execute one controlled scenario at a time, c
 | HA-02 | Delete one standby Pod; preserve PVC | CNPG recreates/reconciles standby; primary remains available; replica catches up | **PASS** |
 | HA-03 | Primary PostgreSQL Pod failure and automatic failover | CNPG promotes an eligible standby; replacement instance recovers; post-failover writes replicate | **PASS — retry** (first attempt had unexplained instability; see 21.5) |
 | HA-04 | Standby restart/recovery and catch-up | Replica returns to streaming/healthy state without data loss | PENDING (partly covered by HA-02 if successful) |
-| HA-05 | Controlled switchover | Planned role change completes; new primary accepts writes; replicas follow | PENDING |
+| HA-05 | Controlled switchover | Planned role change, streaming recovery, write on new primary, read-back on both standbys, and final instance health | **PASS — core switchover**; RW Service/client reconnection tracked separately under HA-09 |
 | HA-06 | Worker node loss | Impacted instance is detected; surviving database service and storage/recovery behavior are measured | PENDING |
 | HA-07 | Network interruption between instances | Replication interruption/lag is detected; replication resumes after connectivity returns | PENDING |
 | HA-08 | CNPG operator interruption | Existing database processes' behavior and reconciliation after operator recovery are verified | PENDING |
@@ -2899,7 +2899,9 @@ The primary/replica roles are the final observed state of this test, not a perma
 
 **Objective:** Perform a planned role change from the current primary to a selected healthy standby, then verify the new primary, cluster health, replication recovery, and write availability.
 
-**Test status: IN PROGRESS — role change confirmed; post-switchover replication and data/write checks remain pending.**
+<badge color="success">Core switchover validation: PASS</badge>
+
+**Scope note:** The planned role change, replication recovery, write acceptance, and read-back from both standbys are verified. The CNPG read/write Service endpoint and application-client reconnection are separate follow-up checks and remain pending under the application-connectivity work (HA-09). They are not claimed as tested by this HA-05 result.
 
 ### Pre-switchover baseline
 
@@ -2956,53 +2958,122 @@ The later output confirmed:
 
 **Confirmed role transition:** the primary changed from `postgres-ha-2` to `postgres-ha-1`. The timeline advanced from 4 to 5, consistent with the promotion. The detailed cluster status reported the cluster healthy with all three instances healthy/ready.
 
-### Current observed topology
+### Post-switchover replication verification
 
-| Instance | Role after switchover | Worker | Pod IP |
-|---|---|---|---|
-| `postgres-ha-1` | Primary | `k3s-worker1` | `10.42.1.6` |
-| `postgres-ha-2` | Standby | `k3s-worker2` | `10.42.3.7` |
-| `postgres-ha-3` | Standby | `k3s-worker3` | `10.42.5.8` |
-
-### Remaining validation — not yet verified
-
-Run these checks against the new primary and capture their actual output before marking HA-05 PASS:
-
-1. Confirm both standbys are streaming from `postgres-ha-1`:
+Command executed on the new primary:
 
 ~~~bash
 multipass exec k3s-server -- sudo k3s kubectl exec -n postgres postgres-ha-1 -- psql -U postgres -d postgres -c "SELECT application_name, state, sync_state FROM pg_stat_replication;"
 ~~~
 
-Expected: `postgres-ha-2` and `postgres-ha-3` show `streaming`. The current replication mode is expected to remain asynchronous unless separately reconfigured; verify rather than assume.
+Observed output:
 
-2. Insert a uniquely identifiable test row on the new primary:
+~~~text
+ application_name |   state   | sync_state
+------------------+-----------+------------
+ postgres-ha-3    | streaming | async
+ postgres-ha-2    | streaming | async
+(2 rows)
+~~~
+
+**Result:** both standbys re-established streaming replication from the new primary. Replication remains asynchronous.
+
+### Post-switchover write and replica read-back
+
+A uniquely identifiable row was inserted on the new primary:
 
 ~~~bash
 multipass exec k3s-server -- sudo k3s kubectl exec -n postgres postgres-ha-1 -- psql -U postgres -d app -c "INSERT INTO ha_test (message) VALUES ('HA-05 controlled switchover write test') RETURNING id, message;"
 ~~~
 
-3. Read that exact row from each standby after replication catches up:
+Observed output:
 
-~~~bash
-multipass exec k3s-server -- sudo k3s kubectl exec -n postgres postgres-ha-2 -- psql -U postgres -d app -c "SELECT id, message FROM ha_test WHERE message = 'HA-05 controlled switchover write test';"
+~~~text
+ id  |                message
+-----+----------------------------------------
+ 134 | HA-05 controlled switchover write test
+(1 row)
+
+INSERT 0 1
 ~~~
 
+The exact row was then queried independently on each standby.
+
+Replica `postgres-ha-2`:
+
 ~~~bash
-multipass exec k3s-server -- sudo k3s kubectl exec -n postgres postgres-ha-3 -- psql -U postgres -d app -c "SELECT id, message FROM ha_test WHERE message = 'HA-05 controlled switchover write test';"
+multipass exec k3s-server -- sudo k3s kubectl exec -n postgres postgres-ha-2 -- psql -U postgres -d app -c "SELECT id, message FROM ha_test WHERE id = 134;"
 ~~~
 
-4. Recheck overall cluster health and roles:
+Observed: row ID `134` and message `HA-05 controlled switchover write test` were returned.
+
+Replica `postgres-ha-3`:
+
+~~~bash
+multipass exec k3s-server -- sudo k3s kubectl exec -n postgres postgres-ha-3 -- psql -U postgres -d app -c "SELECT id, message FROM ha_test WHERE id = 134;"
+~~~
+
+Observed: the same row ID `134` and message were returned.
+
+**Result:** the new primary accepted a write, and both asynchronous standbys returned that exact row.
+
+### Final cluster status
+
+Command executed:
 
 ~~~bash
 multipass exec k3s-server -- sudo /usr/local/bin/kubectl cnpg status postgres-ha -n postgres
 ~~~
 
-5. Separately verify that the CNPG read/write Service routes to the current primary and test client reconnection. That is an application/service validation, not yet covered by the role-change confirmation alone.
+Observed output:
 
-**HA-05 acceptance criteria:** planned role change confirmed; cluster healthy with 3/3 Ready; both standbys streaming from the new primary; a new-primary write is visible on both standbys; read/write Service and client behavior are tested and recorded. Do not claim application failover or measured RTO until those checks are performed.
+~~~text
+Instances status
+Name           Current LSN  Replication role  Status  QoS        Manager Version  Node
+----           -----------  ----------------  ------  ---        ---------------  ----
+postgres-ha-1  0/17000118   Primary           OK      Burstable  1.31.0           k3s-worker1
+postgres-ha-2  0/17000118   Standby (async)   OK      Burstable  1.31.0           k3s-worker2
+postgres-ha-3  0/17000118   Standby (async)   OK      Burstable  1.31.0           k3s-worker3
+~~~
 
-**Limitations:** this is a planned PostgreSQL role change inside one K3s cluster on one physical Mac. It does not validate worker loss, storage portability, Kubernetes control-plane HA, independent availability zones, backup/restore, or regional DR. Replication remains asynchronous, so zero RPO is not established. The presence of a `ContinuousArchivingSuccess` condition in the Cluster status is not equivalent to a configured and verified base-backup/WAL-restore process; the CNPG status still reported Continuous Backup as not configured.
+All three instances reported status `OK`; the primary and both standbys reported the same Current LSN, `0/17000118`, in this status snapshot.
+
+### Final observed topology
+
+| Instance | Role after switchover | Worker | Pod IP |
+|---|---|---|---|
+| `postgres-ha-1` | Primary | `k3s-worker1` | `10.42.1.6` |
+| `postgres-ha-2` | Standby (async) | `k3s-worker2` | `10.42.3.7` |
+| `postgres-ha-3` | Standby (async) | `k3s-worker3` | `10.42.5.8` |
+
+### HA-05 result and evidence
+
+**Core controlled-switchover result: PASS.** The following acceptance checks were observed:
+
+1. Planned promotion changed the primary from `postgres-ha-2` to `postgres-ha-1`.
+2. CNPG reported a healthy three-instance cluster after the transition.
+3. Both standbys reported `streaming` from the new primary, with asynchronous replication.
+4. The new primary accepted the HA-05 test write (row ID `134`).
+5. Both standbys returned that exact row.
+6. Final CNPG status showed all three instances `OK`, with the same Current LSN in the captured snapshot.
+
+**What this test proves**
+- A controlled PostgreSQL primary role change completed in this lab.
+- Both standby instances re-established streaming replication from the selected new primary.
+- The new primary accepted a write, and the tested row became readable from both standbys.
+- The CNPG status command reported all three instances healthy/OK at the final check.
+
+**What this test does not prove**
+- That the CNPG `-rw` Service endpoint has been checked after this switchover; that check remains pending.
+- Application-client reconnection, connection-pool recovery, or application-visible failover; no application client test was run.
+- Zero RPO or zero data loss. Replication is asynchronous; a transaction not yet replicated when a primary fails may be lost.
+- Synchronous replication or synchronous commit guarantees.
+- A measured switchover duration, RTO, or client-visible outage duration.
+- Worker-node failure, disk/PVC loss, network partition, control-plane outage, full database-cluster recovery, backup/restore, or regional DR.
+
+**Limitations:** this is a planned PostgreSQL role change inside one K3s cluster on one physical Mac. It does not validate worker loss, storage portability, Kubernetes control-plane HA, independent availability zones, backup/restore, or regional DR. Replication remains asynchronous, so zero RPO is not established. The presence of a `ContinuousArchivingSuccess` condition in the Cluster status is not equivalent to a configured and verified base-backup/WAL-restore process; CNPG status previously reported Continuous Backup as not configured.
+
+**Follow-up:** verify the Kubernetes endpoints for `postgres-ha-rw` and test an actual client connection/reconnection through that Service as part of HA-09. Do not mark application failover complete until those checks pass.
 
 ## 22. Consolidated CNPG test execution status (20 December 2026)
 
@@ -3014,7 +3085,7 @@ This table is the current execution tracker. A test is marked PASS only when its
 | HA-02 | Standby Pod deletion/recreation with PVC preserved | **PASS** | Pod recreated; original row present; streaming restored. Does not test worker/disk loss. |
 | HA-03 | Primary Pod deletion and automatic failover | **PASS — controlled retry** | Promotion, replacement standby, pre-failure rows, post-failover write, and streaming verified. First attempt had unexplained second failover/probe instability; retained as an investigation item. |
 | HA-04 | Standby restart/recovery and catch-up | **PARTLY COVERED** | HA-02 exercised standby Pod recreation and catch-up. A separately scoped restart/catch-up test has not been run. |
-| HA-05 | Controlled switchover | **IN PROGRESS** | New primary `postgres-ha-1` confirmed; cluster 3/3 healthy. Need verify both replicas streaming, test a new write/read on both, then test the read/write Service/client behavior. |
+| HA-05 | Controlled switchover | **PASS — core switchover** | `postgres-ha-1` primary; both standbys streaming async; write ID 134 read from both standbys; all three instances `OK`. RW Service/client reconnection remains separate and pending under HA-09. |
 | HA-06 | Worker node loss | **PLANNED** | Not run. Local-path volumes are node-local; define recovery and data-safety procedure first. |
 | HA-07 | Network interruption between database instances | **PLANNED** | Not run. |
 | HA-08 | CNPG operator interruption | **PLANNED** | Not run. |
@@ -3029,7 +3100,7 @@ This table is the current execution tracker. A test is marked PASS only when its
 - One K3s cluster with one server VM and three worker VMs, all hosted on one physical Mac.
 - Three CNPG PostgreSQL instances, currently one per worker, with one primary and two asynchronous standbys.
 - Each instance has a separate 5Gi node-local `local-path` PVC.
-- HA-01, HA-02, and HA-03 controlled retry have passed; HA-05 role change is confirmed but its data/replication/service acceptance checks are still pending.
+- HA-01, HA-02, HA-03 controlled retry, and HA-05 core controlled switchover validation have passed. HA-05 read/write Service and client reconnection checks remain pending under HA-09.
 
 **Production design (not implemented in this lab):**
 - Kubernetes worker nodes distributed across independent availability zones and failure domains.
