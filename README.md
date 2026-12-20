@@ -2,7 +2,7 @@
 
 A hands-on learning lab to build, operate, break, and recover a highly available PostgreSQL cluster on Kubernetes using **K3s**, **CloudNativePG (CNPG)**, **Multipass**, and **Argo CD GitOps**.
 
-> **Status:** Kubernetes foundation complete (19 December 2026). All four K3s nodes are `Ready`. Storage validation is in progress: the default StorageClass and provisioner are verified, the `storage-test` namespace and 1 GiB test PVC exist, and the PVC is awaiting a Pod consumer. CloudNativePG and PostgreSQL are not installed yet. This README distinguishes verified setup from planned architecture.
+> **Status:** Kubernetes foundation complete (19 December 2026). All four K3s nodes are `Ready`. Storage validation is in progress: the default StorageClass and provisioner are verified, the `storage-test` namespace and 1 GiB test PVC exist, the PVC is Bound, and a test file was successfully written to the mounted volume. Pod-recreation persistence verification is pending. CloudNativePG and PostgreSQL are not installed yet. This README distinguishes verified setup from planned architecture.
 
 ## 1. Goals
 
@@ -134,7 +134,8 @@ We will implement one phase at a time and record the exact commands, configurati
 - [x] Create the 1 GiB `postgres-storage-test` PVC in `storage-test`.
 - [x] Create a test Pod that mounts the PVC to trigger `WaitForFirstConsumer` provisioning.
 - [x] Verify the test Pod is `Running` and the PVC becomes `Bound`.
-- [ ] Write a test file, recreate the Pod, and verify the file persists on the PVC.
+- [x] Write a test file and read it back through the mounted PVC.
+- [ ] Recreate the Pod and verify the file persists on the PVC.
 - [ ] Create the application `postgres` namespace after the storage test is complete.
 - [x] Document the initial node-local storage behavior and limitations.
 
@@ -475,9 +476,9 @@ postgres-storage-test   Pending                                      local-path 
 
 Result: the PVC is currently `Pending`. This is expected at this stage because the StorageClass uses `WaitForFirstConsumer`; no Pod has yet been created to consume the claim. This is not, by itself, evidence of a provisioning failure.
 
-### 11.6 Next action — create a test Pod that mounts the PVC
+### 11.6 Create a test Pod that mounts the PVC
 
-**Not yet executed as of this log entry.** Apply the following manifest from the Mac host (Termius SSH session):
+The manifest below was applied successfully. Apply the following manifest from the Mac host (Termius SSH session):
 
 ```bash
 cat <<'EOF' | multipass exec k3s-server -- sudo k3s kubectl apply -f -
@@ -507,7 +508,7 @@ Then verify the Pod and PVC:
 multipass exec k3s-server -- sudo k3s kubectl get pod,pvc -n storage-test -o wide
 ```
 
-Expected successful outcome: the test Pod reaches `Running` and the PVC becomes `Bound`. These are expected results, not yet verified. If the Pod does not start or the PVC remains pending, inspect the Pod events and PVC details before proceeding:
+Observed successful outcome: the test Pod reached `Running` on `k3s-worker3` and the PVC became `Bound`. If the Pod does not start or the PVC remains pending, inspect the Pod events and PVC details before proceeding:
 
 ```bash
 multipass exec k3s-server -- sudo k3s kubectl describe pod storage-test-pod -n storage-test
