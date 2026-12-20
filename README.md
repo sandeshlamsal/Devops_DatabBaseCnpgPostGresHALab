@@ -975,9 +975,9 @@ Do not proceed to creating the PostgreSQL `Cluster` custom resource until the op
 | Helm repository index updated | Confirmed |
 | Chart 0.30.0 / app version 1.31.0 found | Confirmed |
 | Direct release manifest URL | HTTP 404 from Mac host |
-| CNPG Helm release installed | Pending user execution/confirmation |
-| Operator Pod and Deployment healthy | Not yet checked |
-| CNPG Cluster CRD/API resource available | Not yet checked |
+| CNPG Helm release installed | Not installed; existing ConfigMap ownership conflict |
+| Operator Pod and Deployment healthy | Verified — Pod 1/1 Running; Deployment 1/1 Available |
+| CNPG Cluster CRD/API resource available | Verified — `clusters.postgresql.cnpg.io` present |
 | PostgreSQL database cluster deployed | Not started |
 
 **Updated next action:** Do not retry Helm or alter the existing ConfigMap yet. The operator and CRDs are already available; the next phase is to confirm operator health and plan the PostgreSQL `Cluster` resource.
@@ -1002,7 +1002,7 @@ Error: Kubernetes cluster unreachable: Get "http://localhost:8080/version": dial
 
 **Diagnosis:** Helm started, but it did not find/use the K3s kubeconfig. When Helm has no Kubernetes connection configuration, it may attempt the default local endpoint at `http://localhost:8080`. The K3s server's kubeconfig is normally located at `/etc/rancher/k3s/k3s.yaml` inside the `k3s-server` VM.
 
-The next attempt will explicitly provide that kubeconfig and run Helm with the required read access:
+The corrected attempt explicitly provided that kubeconfig and ran Helm with the required access:
 
 ```bash
 multipass exec k3s-server -- sudo env KUBECONFIG=/etc/rancher/k3s/k3s.yaml /usr/local/bin/helm upgrade --install cnpg cnpg/cloudnative-pg \
