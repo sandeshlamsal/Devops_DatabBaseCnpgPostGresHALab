@@ -2648,7 +2648,7 @@ The following tests remain planned. Execute one controlled scenario at a time, c
 |---|---|---|---|
 | HA-01 | Primary write replicated to both standbys | Insert on primary is readable from both replicas | **PASS** |
 | HA-02 | Delete one standby Pod; preserve PVC | CNPG recreates/reconciles standby; primary remains available; replica catches up | **PASS** |
-| HA-03 | Primary PostgreSQL Pod/process failure | CNPG promotes an eligible standby; service recovers; verify data and new primary | PENDING |
+| HA-03 | Primary PostgreSQL Pod failure and automatic failover | CNPG promotes an eligible standby; replacement instance recovers; post-failover writes replicate | **PASS — retry** (first attempt had unexplained instability; see 21.5) |
 | HA-04 | Standby restart/recovery and catch-up | Replica returns to streaming/healthy state without data loss | PENDING (partly covered by HA-02 if successful) |
 | HA-05 | Controlled switchover | Planned role change completes; new primary accepts writes; replicas follow | PENDING |
 | HA-06 | Worker node loss | Impacted instance is detected; surviving database service and storage/recovery behavior are measured | PENDING |
@@ -2661,3 +2661,236 @@ The following tests remain planned. Execute one controlled scenario at a time, c
 
 **Execution rule:** Do not run HA-03, HA-06, HA-11, or HA-12 until the current test is complete and the recovery/data-protection implications are understood. In particular, the current asynchronous replication and node-local `local-path` volumes mean failover can involve data-loss and storage-recovery risks. Never delete PostgreSQL PVCs as part of these initial HA tests.
 
+
+
+### 21.5 HA-03 — Primary Pod failure and automatic failover (20 December 2026)
+
+**Objective:** Delete the active PostgreSQL primary Pod and verify that CloudNativePG (CNPG) automatically promotes an eligible replica, recreates the failed instance as a standby, restores a healthy three-instance cluster, and continues accepting and replicating writes.
+
+**Scope and safety:** This validates PostgreSQL primary-Pod deletion while all three Kubernetes worker nodes and their local storage remain available. It is not a worker-node failure, disk/PVC loss, full-cluster outage, synchronous-replication, or application-Service failover test. Only the primary Pod was deleted. No PVC, PV, namespace, worker VM, or database data directory was deleted.
+
+**Environment**
+- CNPG Cluster: postgres-ha, namespace: postgres; three instances on three separate workers.
+- Storage: three Bound 5Gi local-path PVCs, one per instance.
+- Replication: asynchronous (sync_state = async).
+- Retry baseline primary: postgres-ha-1 on k3s-worker1.
+- Retry baseline replicas: postgres-ha-2 on k3s-worker2 and postgres-ha-3 on k3s-worker3.
+
+#### 21.5.1 First attempt — promotion followed by unexpected second failover
+
+The first execution demonstrated an initial successful promotion, but later the cluster experienced an additional failover and health-probe/restart instability. This attempt is retained as an investigation record and is not counted as a clean pass.
+
+**Baseline and initial promotion**
+- Initial primary: postgres-ha-1; replicas: postgres-ha-2 and postgres-ha-3.
+- A baseline row and an HA-03 pre-failure row were inserted on the original primary and verified on both standbys.
+- Before deletion, pg_stat_replication showed both replicas streaming asynchronously.
+- The following fault was injected:
+
+~~~bash
+multipass exec k3s-server -- sudo k3s kubectl delete pod postgres-ha-1 -n postgres
+~~~
+
+- CNPG initially promoted postgres-ha-2 on k3s-worker2 to primary and recreated postgres-ha-1 on k3s-worker1 as a replica.
+- The cluster initially reported 3 instances / 3 Ready and healthy.
+- The two pre-failure records were present on the promoted primary.
+- A post-failover write was accepted on postgres-ha-2 and subsequently read from postgres-ha-1 and postgres-ha-3.
+
+**Unexpected second failover and diagnostic evidence**
+
+A later role check showed postgres-ha-1 primary and postgres-ha-2 replica. Kubernetes events and CNPG operator logs recorded another failover because the current primary, postgres-ha-2, was judged unhealthy.
+
+Observed evidence:
+- CNPG event: "Current primary isn't healthy, initiating a failover from postgres-ha-2".
+- CNPG event recorded failover target postgres-ha-1.
+- postgres-ha-2 had a startup-probe HTTP 500 and a container restart/back-off event.
+- postgres-ha-3 had readiness/liveness probe timeouts and its container was restarted.
+- CNPG operator logs could not collect status from postgres-ha-2 because the local PostgreSQL socket /controller/run/.s.PGSQL.5432 did not exist.
+- The operator also could not reach the postgres-ha-3 management endpoint; the request timed out with context deadline exceeded.
+- PostgreSQL logs for postgres-ha-2 showed a fast shutdown/checkpoint completing. This proves PostgreSQL was shutting down, but does not establish what initiated the shutdown.
+- A later node metrics sample showed server CPU 5% / memory 39%, and workers CPU 0–1% / memory 10%. This makes sustained node-wide CPU or memory pressure less likely at the time sampled, but does not rule out an earlier transient spike or a process-specific issue.
+- After recovery, all three Pods were Running/Ready and both replicas were again streaming asynchronously from the current primary.
+
+**First-attempt conclusion:** Initial promotion and post-failover data replication were observed, but a second unexpected failover and probe/restart instability occurred. The root cause was not established. Record this attempt as **inconclusive — instability observed**, not as a clean HA-03 pass. The successful retry below does not explain or erase this first-attempt behavior.
+
+#### 21.5.2 Controlled retry — successful automatic failover
+
+The retry began only after confirming a healthy three-instance cluster, all PVCs Bound, and active streaming replication.
+
+**Step 1 — Confirm cluster and storage health**
+
+~~~bash
+multipass exec k3s-server -- sudo k3s kubectl get cluster,pods,pvc -n postgres
+~~~
+
+Observed:
+- CNPG cluster postgres-ha: 3 instances, 3 Ready, "Cluster in healthy state", primary postgres-ha-1.
+- All three Pods Running and Ready.
+- All three 5Gi local-path PVCs Bound.
+- Existing restart counts from the earlier instability were postgres-ha-2: 2 and postgres-ha-3: 1. No new restarts occurred during the retry's failover.
+
+**Step 2 — Confirm both replicas streaming before failure**
+
+~~~bash
+multipass exec k3s-server -- sudo k3s kubectl exec -n postgres postgres-ha-1 -- psql -U postgres -d postgres -c "SELECT application_name, state, sync_state FROM pg_stat_replication;"
+~~~
+
+Observed: postgres-ha-2 and postgres-ha-3 both reported state streaming and sync_state async.
+
+**Step 3 — Insert and verify retry baseline data**
+
+The baseline was inserted on postgres-ha-1:
+
+~~~bash
+multipass exec k3s-server -- sudo k3s kubectl exec -n postgres postgres-ha-1 -- psql -U postgres -d app -c "INSERT INTO ha_test (message) VALUES ('HA-03 retry baseline test');"
+~~~
+
+The user intentionally executed the insert twice. Both intended rows were observed with IDs 68 and 69. These are two intentional inserts, not duplicate replication or corruption.
+
+Replica 1 read-back:
+
+~~~bash
+multipass exec k3s-server -- sudo k3s kubectl exec -n postgres postgres-ha-2 -- psql -U postgres -d app -c "SELECT id, message FROM ha_test WHERE message = 'HA-03 retry baseline test';"
+~~~
+
+Observed: IDs 68 and 69, both with the expected message.
+
+Replica 2 read-back:
+
+~~~bash
+multipass exec k3s-server -- sudo k3s kubectl exec -n postgres postgres-ha-3 -- psql -U postgres -d app -c "SELECT id, message FROM ha_test WHERE message = 'HA-03 retry baseline test' ORDER BY id;"
+~~~
+
+Observed: IDs 68 and 69, both with the expected message.
+
+**Step 4 — Capture roles and placement before fault injection**
+
+~~~bash
+multipass exec k3s-server -- sudo k3s kubectl get pods -n postgres -L cnpg.io/instanceRole -o wide
+~~~
+
+Observed:
+- postgres-ha-1: primary, k3s-worker1, Pod IP 10.42.1.5.
+- postgres-ha-2: replica, k3s-worker2, Pod IP 10.42.3.7.
+- postgres-ha-3: replica, k3s-worker3, Pod IP 10.42.5.8.
+- All Pods Running and Ready.
+
+**Step 5 — Delete only the primary Pod**
+
+~~~bash
+multipass exec k3s-server -- sudo k3s kubectl delete pod postgres-ha-1 -n postgres
+~~~
+
+Kubernetes confirmed: pod "postgres-ha-1" deleted from postgres namespace.
+
+**Step 6 — Observe automatic promotion and replacement Pod**
+
+~~~bash
+multipass exec k3s-server -- sudo k3s kubectl get pods -n postgres -L cnpg.io/instanceRole -o wide
+~~~
+
+Observed:
+- postgres-ha-2 on k3s-worker2 was promoted from replica to primary.
+- postgres-ha-1 was recreated on k3s-worker1 as a replica with new Pod IP 10.42.1.6 (previously 10.42.1.5).
+- postgres-ha-3 remained a replica on k3s-worker3.
+
+**Step 7 — Verify cluster recovery**
+
+~~~bash
+multipass exec k3s-server -- sudo k3s kubectl get cluster,pods -n postgres
+~~~
+
+Observed:
+- CNPG reported "Cluster in healthy state", 3 instances / 3 Ready.
+- New primary: postgres-ha-2.
+- All three Pods Running and Ready.
+- Restart counts remained postgres-ha-1: 0, postgres-ha-2: 2, postgres-ha-3: 1. No additional restart was observed during this retry.
+
+**Step 8 — Verify pre-failure baseline on the promoted primary**
+
+~~~bash
+multipass exec k3s-server -- sudo k3s kubectl exec -n postgres postgres-ha-2 -- psql -U postgres -d app -c "SELECT id, message FROM ha_test WHERE message = 'HA-03 retry baseline test' ORDER BY id;"
+~~~
+
+Observed: both baseline rows, IDs 68 and 69, were present on the newly promoted primary.
+
+**Step 9 — Perform a post-failover write**
+
+~~~bash
+multipass exec k3s-server -- sudo k3s kubectl exec -n postgres postgres-ha-2 -- psql -U postgres -d app -c "INSERT INTO ha_test (message) VALUES ('HA-03 retry post-failover write test');"
+~~~
+
+Observed: INSERT 0 1.
+
+**Step 10 — Verify the new write on both replicas**
+
+Replica 1:
+
+~~~bash
+multipass exec k3s-server -- sudo k3s kubectl exec -n postgres postgres-ha-1 -- psql -U postgres -d app -c "SELECT id, message FROM ha_test WHERE message = 'HA-03 retry post-failover write test';"
+~~~
+
+Observed: row ID 101, message "HA-03 retry post-failover write test".
+
+Replica 2:
+
+~~~bash
+multipass exec k3s-server -- sudo k3s kubectl exec -n postgres postgres-ha-3 -- psql -U postgres -d app -c "SELECT id, message FROM ha_test WHERE message = 'HA-03 retry post-failover write test';"
+~~~
+
+Observed: the same row ID 101 and message.
+
+**Step 11 — Verify streaming from the new primary**
+
+~~~bash
+multipass exec k3s-server -- sudo k3s kubectl exec -n postgres postgres-ha-2 -- psql -U postgres -d postgres -c "SELECT application_name, state, sync_state FROM pg_stat_replication;"
+~~~
+
+Observed:
+
+| Replica | State | Sync mode |
+|---|---|---|
+| postgres-ha-3 | streaming | async |
+| postgres-ha-1 | streaming | async |
+
+Both replicas re-established streaming replication from the promoted primary.
+
+#### 21.5.3 Result, evidence, and limitations
+
+**Controlled retry result: PASS.** The retry demonstrated:
+1. The active primary Pod could be deleted without deleting its PVC.
+2. CNPG automatically promoted postgres-ha-2 to primary.
+3. The failed instance postgres-ha-1 was recreated as a replica.
+4. The CNPG cluster returned to healthy state with 3/3 instances Ready.
+5. Both retry baseline rows (IDs 68 and 69) were present on the promoted primary after failover.
+6. The promoted primary accepted a new write (ID 101).
+7. The post-failover write was readable on both replicas.
+8. Both replicas were streaming asynchronously from the new primary.
+
+**Overall HA-03 status: PASS for the controlled retry, with a first-attempt instability/investigation note.** This does not guarantee that every primary failure will have identical timing or outcome.
+
+**What this test proves**
+- CNPG automatic primary promotion worked for this Pod-deletion scenario.
+- The replacement instance recovered as a standby.
+- The tested pre-failure data was present on the promoted primary.
+- The promoted primary accepted writes and those writes were observed on both replicas.
+- Streaming replication was restored to both replicas.
+
+**What this test does not prove**
+- Zero RPO or zero data loss. Replication is asynchronous; a transaction not yet replicated when a primary fails may be lost.
+- Synchronous replication or synchronous commit guarantees.
+- A specific failover duration, measured RTO, or application-visible recovery time. No continuous client probe or timestamped service-outage measurement was collected.
+- Application connectivity or automatic client reconnection through the CNPG read/write Service.
+- Worker-node failure, disk/PVC loss, network partition, control-plane outage, or full database-cluster recovery.
+- The root cause of the first attempt's second failover and probe/restart instability.
+
+**Follow-up investigation:** Retain the first-attempt evidence. If instability recurs, inspect CNPG events, operator logs, PostgreSQL container logs and previous logs, node/kernel pressure, and probe/management endpoint behavior. The low node metrics were sampled after the event and cannot rule out a transient earlier condition.
+
+**Final observed retry topology**
+
+| Instance | Role after retry | Worker | Pod IP |
+|---|---|---|---|
+| postgres-ha-2 | Primary | k3s-worker2 | 10.42.3.7 |
+| postgres-ha-1 | Replica | k3s-worker1 | 10.42.1.6 |
+| postgres-ha-3 | Replica | k3s-worker3 | 10.42.5.8 |
+
+The primary/replica roles are the final observed state of this test, not a permanent placement guarantee. CNPG may select a different eligible primary in a future failover.
