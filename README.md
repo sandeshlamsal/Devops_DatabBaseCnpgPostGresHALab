@@ -981,3 +981,36 @@ Do not proceed to creating the PostgreSQL `Cluster` custom resource until the op
 | PostgreSQL database cluster deployed | Not started |
 
 **Next action:** Run the Helm installation command in section 13.6, share its complete output, and then perform the verification steps in section 13.7.
+
+
+### 13.9 Helm could not reach the Kubernetes API — kubeconfig not selected
+
+The first attempt to install the CNPG Helm release was run without explicitly supplying the K3s kubeconfig:
+
+```bash
+multipass exec k3s-server -- helm upgrade --install cnpg cnpg/cloudnative-pg \
+  --namespace cnpg-system \
+  --create-namespace \
+  --version 0.30.0
+```
+
+Observed error:
+
+```text
+Error: Kubernetes cluster unreachable: Get "http://localhost:8080/version": dial tcp [::1]:8080: connect: connection refused
+```
+
+**Diagnosis:** Helm started, but it did not find/use the K3s kubeconfig. When Helm has no Kubernetes connection configuration, it may attempt the default local endpoint at `http://localhost:8080`. The K3s server's kubeconfig is normally located at `/etc/rancher/k3s/k3s.yaml` inside the `k3s-server` VM.
+
+The next attempt will explicitly provide that kubeconfig and run Helm with the required read access:
+
+```bash
+multipass exec k3s-server -- sudo env KUBECONFIG=/etc/rancher/k3s/k3s.yaml /usr/local/bin/helm upgrade --install cnpg cnpg/cloudnative-pg \
+  --namespace cnpg-system \
+  --create-namespace \
+  --version 0.30.0
+```
+
+This is a proposed correction, not yet a verified result. The user has not reported running it. If it succeeds, verify the Helm release, operator Deployment/Pods, and CNPG CRDs as listed in section 13.7. If it fails, capture the full output before changing configuration.
+
+**Security note:** The K3s kubeconfig contains cluster credentials. Do not paste its contents into chat or commit it to GitHub.
