@@ -128,11 +128,11 @@ We will implement one phase at a time and record the exact commands, configurati
 
 ### Phase 2 — Prepare Kubernetes storage and namespaces
 
-- [ ] Inspect available StorageClasses.
-- [ ] Understand the K3s local-path provisioner.
-- [ ] Create the `postgres` namespace.
-- [ ] Test PVC creation and binding.
-- [ ] Document node-local storage behavior and limitations.
+- [x] Inspect available StorageClasses.
+- [x] Confirm the K3s local-path provisioner is running.
+- [ ] Create the `postgres` namespace (not yet created; the isolated `storage-test` namespace is used for validation).
+- [ ] Complete PVC provisioning and binding test (PVC created; waiting for a Pod consumer).
+- [x] Document the initial node-local storage behavior and limitations.
 
 ### Phase 3 — Install CloudNativePG
 
@@ -267,7 +267,7 @@ The Mac must be powered on, awake, and connected to Tailscale. We will not expos
 
 ---
 
-**Next step:** Inspect the K3s StorageClass and local-path provisioner, then create and verify a test PVC before installing CloudNativePG.
+**Next step:** Complete the test PVC provisioning check by creating a Pod that mounts it, then verify the PVC becomes `Bound` before installing CloudNativePG.
 
 
 ## 10. Current build progress and verified configuration (19 December 2026)
@@ -336,7 +336,177 @@ We will configure scheduling constraints (such as pod anti-affinity or topology 
 - [x] Worker 2 VM created, joined, and reached `Ready`.
 - [x] Worker 3 VM created, joined, and reached `Ready` (`192.168.252.8`).
 - [x] All four Kubernetes nodes verified `Ready` with K3s `v1.37.4+k3s1`.
-- [ ] StorageClass and PVC behavior tested.
+- [x] Default StorageClass and local-path provisioner inspected; test PVC created (binding test still in progress).
 - [ ] CloudNativePG operator installed.
 - [ ] Three-instance PostgreSQL cluster deployed and replication verified.
 
+
+
+## 11. Storage validation log — 19 December 2026
+
+This is an incremental record of the storage checks performed remotely from the iPhone using Termius SSH to the Mac. Multipass and K3s commands in this lab are run on the **Mac host**; the K3s CLI is invoked inside the server VM with `multipass exec k3s-server -- sudo k3s kubectl ...`.
+
+### 11.1 Inspect the StorageClass
+
+Command:
+
+```bash
+multipass exec k3s-server -- sudo k3s kubectl get storageclass
+```
+
+Observed output:
+
+```text
+NAME                   PROVISIONER             RECLAIMPOLICY   VOLUMEBINDINGMODE      ALLOWVOLUMEEXPANSION   AGE
+local-path (default)   rancher.io/local-path   Delete          WaitForFirstConsumer   false                  58m
+```
+
+Interpretation:
+
+- `local-path` is the default StorageClass.
+- `rancher.io/local-path` is the provisioner used to create local volumes.
+- `Delete` means the backing volume can be deleted when its PersistentVolume is released/deleted according to the provisioner's behavior. Do not use this test setup for valuable data.
+- `WaitForFirstConsumer` delays volume binding/provisioning until a Pod using the PVC is scheduled. A newly created PVC can therefore correctly remain `Pending` until a consumer Pod exists.
+- Volume expansion is not enabled (`false`).
+
+### 11.2 Verify the local-path provisioner
+
+Command:
+
+```bash
+multipass exec k3s-server -- sudo k3s kubectl get pods -A | grep -E 'local-path|storage'
+```
+
+Observed output:
+
+```text
+kube-system   local-path-provisioner-6bdf7ff66-q7xnb   1/1   Running   0   63m
+```
+
+Result: the local-path provisioner Pod was running and ready (1/1).
+
+### 11.3 Create an isolated test namespace
+
+Command:
+
+```bash
+multipass exec k3s-server -- sudo k3s kubectl create namespace storage-test
+```
+
+Observed output:
+
+```text
+namespace/storage-test created
+```
+
+The namespace is only for this storage experiment. The planned application namespace `postgres` has not been created yet.
+
+### 11.4 Create a 1 GiB PersistentVolumeClaim
+
+The PVC manifest used:
+
+```yaml
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: postgres-storage-test
+  namespace: storage-test
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 1Gi
+```
+
+A first attempt to apply the file from the VM returned:
+
+```text
+error: the path "storage-test-pvc.yaml" does not exist
+```
+
+Reason: the YAML file had been created in the Mac host's working directory, while the `kubectl apply -f` command was executed inside the `k3s-server` VM. A file on the Mac host is not automatically present at the same path inside the VM.
+
+The manifest was then piped directly from the Mac host into the K3s CLI, avoiding a file-copy step:
+
+```bash
+cat <<'EOF' | multipass exec k3s-server -- sudo k3s kubectl apply -f -
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: postgres-storage-test
+  namespace: storage-test
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 1Gi
+EOF
+```
+
+Observed result reported by the user: `persistentvolumeclaim/postgres-storage-test created`.
+
+### 11.5 Check the PVC before creating a consumer Pod
+
+Command:
+
+```bash
+multipass exec k3s-server -- sudo k3s kubectl get pvc -n storage-test
+```
+
+Observed output:
+
+```text
+NAME                    STATUS    VOLUME   CAPACITY   ACCESS MODES   STORAGECLASS   VOLUMEATTRIBUTESCLASS   AGE
+postgres-storage-test   Pending                                      local-path     <unset>                 34s
+```
+
+Result: the PVC is currently `Pending`. This is expected at this stage because the StorageClass uses `WaitForFirstConsumer`; no Pod has yet been created to consume the claim. This is not, by itself, evidence of a provisioning failure.
+
+### 11.6 Next action — create a test Pod that mounts the PVC
+
+**Not yet executed as of this log entry.** Apply the following manifest from the Mac host (Termius SSH session):
+
+```bash
+cat <<'EOF' | multipass exec k3s-server -- sudo k3s kubectl apply -f -
+apiVersion: v1
+kind: Pod
+metadata:
+  name: storage-test-pod
+  namespace: storage-test
+spec:
+  containers:
+    - name: nginx
+      image: nginx:latest
+      command: ["/bin/sh", "-c", "sleep 3600"]
+      volumeMounts:
+        - name: postgres-data
+          mountPath: /data
+  volumes:
+    - name: postgres-data
+      persistentVolumeClaim:
+        claimName: postgres-storage-test
+EOF
+```
+
+Then verify the Pod and PVC:
+
+```bash
+multipass exec k3s-server -- sudo k3s kubectl get pod,pvc -n storage-test -o wide
+```
+
+Expected successful outcome: the test Pod reaches `Running` and the PVC becomes `Bound`. These are expected results, not yet verified. If the Pod does not start or the PVC remains pending, inspect the Pod events and PVC details before proceeding:
+
+```bash
+multipass exec k3s-server -- sudo k3s kubectl describe pod storage-test-pod -n storage-test
+multipass exec k3s-server -- sudo k3s kubectl describe pvc postgres-storage-test -n storage-test
+```
+
+After verification, we should write a small test file under `/data`, delete/recreate the test Pod, and confirm the file remains on the mounted PVC. Do not delete the PVC during the persistence test. Because the StorageClass reclaim policy is `Delete`, deleting the claim can also result in deletion of its backing local volume.
+
+### Storage safety reminder
+
+K3s local-path storage is local to the node where the volume is provisioned. It is suitable for this learning exercise, but it is not replicated/shared storage and does not provide storage-level high availability. The three PostgreSQL instances will need separate PVCs, and PostgreSQL replication—not a shared disk—will keep database copies synchronized. A worker failure and the availability of that worker's local data must be treated as a separate recovery scenario.
