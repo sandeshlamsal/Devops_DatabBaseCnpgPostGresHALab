@@ -2133,3 +2133,197 @@ Notes and follow-up:
 ```
 
 **Recommended test order:** finish the simple write/read replication test first; verify stable CNPG Services and application connectivity; test a standby Pod restart; test planned switchover; test controlled primary failure; then test backup/restore. Leave worker/disk-loss, network partition, storage exhaustion, and other destructive scenarios until a separate recovery plan and safe test target exist.
+
+
+## 19. PostgreSQL disaster recovery (DR) strategy and validation plan
+
+**Purpose:** Define how the lab will recover PostgreSQL data and service after failures that cannot be solved by ordinary Pod restart, replica promotion, or Kubernetes reconciliation. This section is a plan. Backup configuration, restore procedures, and DR drills are **not yet implemented or passed** unless a later test record explicitly says otherwise.
+
+### 19.1 HA versus disaster recovery
+
+High availability (HA) and disaster recovery (DR) solve related but different problems:
+
+| Capability | HA | DR |
+|---|---|---|
+| Primary Pod fails | Promote/recover using a healthy standby | May not require DR if HA succeeds |
+| Worker becomes unavailable | Continue with surviving instances, subject to placement/storage constraints | Restore/rebuild if local data cannot be recovered |
+| Accidental table or row deletion | Replication can copy the deletion to standbys | Restore backup/PITR to recover earlier data |
+| All database instances or volumes lost | HA replicas are no longer sufficient | Restore from independent backup and archived WAL |
+| Kubernetes cluster lost | Existing database may be unavailable | Rebuild platform and restore PostgreSQL |
+| Site/host/storage failure | Depends on failure domain | Recover from backup stored outside that failure domain |
+
+**Key rule:** PostgreSQL streaming replication is not a backup. Replicas can faithfully reproduce accidental deletes, malicious changes, and logical corruption. DR requires independent backups and, for point-in-time recovery, WAL archiving.
+
+### 19.2 DR goals and recovery objectives
+
+Before implementing backups, choose measurable recovery objectives. Do not claim an RPO/RTO until the restore drills demonstrate it.
+
+| Objective | Meaning | Initial lab target |
+|---|---|---|
+| RPO (Recovery Point Objective) | Maximum acceptable amount of data/time that may be lost | TBD — choose after backup/WAL schedule is designed |
+| RTO (Recovery Time Objective) | Maximum acceptable time to restore service | TBD — measure during restore drills |
+| Backup retention | How long base backups and WAL are retained | TBD |
+| Backup frequency | How often a recoverable base backup is taken | TBD |
+| WAL archive delay | Maximum acceptable delay before WAL is safely archived | TBD |
+| Backup location | Independent destination outside the K3s worker local disks | To be selected and configured |
+| Restore scope | Database-only, namespace/cluster, or full platform rebuild | Document and test each required scope |
+
+For every drill, record the actual recovery point (latest transaction/marker recovered) and elapsed time until the application can successfully connect and read/write.
+
+### 19.3 Proposed DR architecture
+
+Target design for the next stage:
+
+```text
+                    Primary K3s / CNPG environment
+                 +----------------------------------+
+                 | postgres-ha                      |
+                 |                                  |
+                 | Primary ---> Standby 1           |
+                 |        \\--> Standby 2            |
+                 |                                  |
+                 | Base backups + WAL archive       |
+                 +----------------+-----------------+
+                                  |
+                                  | encrypted backup transfer
+                                  v
+                 +----------------------------------+
+                 | Independent backup destination   |
+                 | S3-compatible object storage     |
+                 |                                  |
+                 | Base backups                     |
+                 | WAL archive                      |
+                 | Retention / lifecycle policy     |
+                 +----------------+-----------------+
+                                  |
+                       Restore during DR event
+                                  |
+                                  v
+                 +----------------------------------+
+                 | Recovery target                  |
+                 | New/rebuilt K3s + CNPG cluster   |
+                 | Restore to selected recovery time|
+                 +----------------------------------+
+```
+
+Design principles:
+
+- Keep backups outside the PostgreSQL Pods, PVCs, and worker-local disks.
+- Prefer a separate failure domain/account and, when required, a separate region for stronger disaster isolation.
+- Store both base backups and the WAL required to recover to the target time.
+- Protect backup data with encryption in transit and at rest, restricted IAM/credentials, and access logging.
+- Keep Kubernetes manifests, CNPG configuration, and recovery instructions in version control, but never commit passwords, access keys, or unencrypted Secret values.
+- Back up or securely escrow the credentials and configuration needed to decrypt and restore backups. A backup that cannot be decrypted is not a usable backup.
+- Apply retention and lifecycle policies only after verifying restore requirements; do not expire WAL needed by retained recovery points.
+- Monitor backup success, WAL archive health, destination capacity, and age of the latest recoverable backup.
+- Consider immutable or deletion-protected backup retention to reduce ransomware and accidental-deletion risk.
+
+The exact object-storage provider, bucket, region, IAM role/policy, encryption key, and retention schedule are not selected in this plan. They must be chosen and documented before implementation. Do not put credentials in this README.
+
+### 19.4 Backup and WAL protection use cases
+
+| ID | DR use case | Planned implementation/test | Acceptance evidence | Status |
+|---|---|---|---|---|
+| DR-01 | Configure backup destination | Configure a supported CNPG backup method and independent object-storage destination | CNPG configuration references the intended destination without exposing credentials | NOT RUN |
+| DR-02 | Base backup | Take an initial full/base backup | Backup completes and object is visible in the independent destination | NOT RUN |
+| DR-03 | WAL archiving | Enable and verify continuous WAL archiving | New WAL segments are archived; archive status and errors are observable | NOT RUN |
+| DR-04 | Backup schedule | Configure recurring backups | Scheduled backup runs complete within the intended interval | NOT RUN |
+| DR-05 | Retention | Configure backup/WAL retention | Required recovery points remain available; expired data is removed only according to policy | NOT RUN |
+| DR-06 | Backup encryption | Verify encryption at rest and transport protection | Storage-side encryption and TLS are verified; keys are recoverable by authorized operators | NOT RUN |
+| DR-07 | Credential/access failure | Use an intentionally invalid credential only in a safe test configuration | Backup failure is detected and surfaced; correct credentials restore operation | NOT RUN |
+| DR-08 | Destination unavailable | Make destination unreachable only in a controlled test | Archive/backup failure is detected; backlog and recovery after destination returns are measured | NOT RUN |
+| DR-09 | Backup integrity | Validate backup metadata and perform a real restore | Restore completes and application-level data checks pass | NOT RUN |
+| DR-10 | Independent copy | Copy/replicate backups to a second account or region if required | Independent copy is discoverable and restorable without relying on the primary environment | NOT RUN |
+
+A successful backup command or an object appearing in storage is not enough. A backup is considered validated only after a restore test and database/application integrity checks.
+
+### 19.5 Restore scenarios and disaster edge cases
+
+| ID | Disaster scenario | Recovery exercise | Acceptance evidence | Safety / notes | Status |
+|---|---|---|---|---|---|
+| DR-11 | Accidental row/table deletion | Restore to a separate cluster at a point before the deletion; recover required data | Deleted data is recovered and validated without overwriting the current cluster | Requires base backup plus required WAL; NOT RUN |
+| DR-12 | Logical corruption / bad deployment | Restore to a clean target and compare application data | Known-good recovery point is usable and data checks pass | Replication alone cannot undo replicated corruption; NOT RUN |
+| DR-13 | Primary and both standbys lost | Build a replacement target and restore from independent backup | Database becomes Ready and expected marker data is present | Requires backup destination independent of lost workers; NOT RUN |
+| DR-14 | Worker and local disk lost | Replace worker/storage and recover the affected instance from a surviving replica or backup | Cluster returns to desired instance count and all roles/replication are healthy | Current local-path volume is node-local; NOT RUN |
+| DR-15 | All K3s VMs lost | Recreate K3s infrastructure, reinstall compatible CNPG operator/CRDs, and restore PostgreSQL | Application can reconnect to recovered database; manifests and backup are sufficient | Requires a documented rebuild procedure; NOT RUN |
+| DR-16 | Mac host lost | Rebuild on another host and restore from independent copies | No dependency on the original Mac's local Multipass disks or only copy of configuration | NOT RUN |
+| DR-17 | Backup bucket/object deleted | Recover from protected/replicated backup copy if configured | Backup copy remains available and restore succeeds | Requires independent copy and deletion protection; NOT RUN |
+| DR-18 | Encryption key/credential unavailable | Exercise secure credential recovery process | Authorized operator can retrieve key/credentials and restore data | Never test by deleting the only production key; NOT RUN |
+| DR-19 | Restore to earlier timestamp (PITR) | Select a target time before a known marker/change and restore into a separate Cluster | Data before target exists; changes after target are absent as expected | Requires valid base backup and continuous WAL; NOT RUN |
+| DR-20 | Restore to a new namespace/cluster name | Restore without replacing the source Cluster | Source remains healthy and restored target can be queried independently | Preferred first restore exercise; NOT RUN |
+| DR-21 | Restore version compatibility | Restore using a compatible CNPG/PostgreSQL version and document upgrade path separately | Restore succeeds with supported versions and documented compatibility | Do not mix restore and major-version upgrade in the first drill; NOT RUN |
+
+### 19.6 DR runbooks to create
+
+Create and test these runbooks as the implementation evolves:
+
+1. **Backup failure runbook:** identify failed backup/WAL archive, inspect CNPG status and logs, verify destination permissions/capacity/network, repair access, and confirm archiving resumes.
+2. **Point-in-time recovery runbook:** choose a recovery timestamp, identify a usable base backup and WAL range, restore into a separate target Cluster, validate data, then plan application cutover.
+3. **Complete cluster loss runbook:** provision K3s, restore operator/CRDs and configuration, create recovery credentials, restore database from independent backup, validate, and reconnect applications.
+4. **Worker/local-disk loss runbook:** identify lost instance and volume, confirm surviving primary/standbys, replace worker capacity, and allow CNPG to recover/rebuild the missing instance using a supported procedure.
+5. **Backup destination/account loss runbook:** locate the independent copy, validate permissions and keys, and restore without depending on the failed account.
+6. **Application cutover/rollback runbook:** pause or coordinate writes as required, validate restored database, update application connection endpoint/secrets, verify reads/writes, and document rollback boundaries.
+
+Each runbook must list prerequisites, exact commands, expected outputs, decision points, rollback/stop conditions, escalation notes, and validation queries. Commands should be added only after they have been tested against the selected backup implementation and CNPG version.
+
+### 19.7 Recovery validation checklist
+
+A DR drill is successful only when all applicable checks pass:
+
+- [ ] Independent backup destination configured and access restricted.
+- [ ] Base backup completes and is visible outside the K3s worker disks.
+- [ ] WAL archiving is active and recent WAL is present in the destination.
+- [ ] Backup retention and WAL retention are understood and tested.
+- [ ] Backup encryption and key/credential recovery are verified.
+- [ ] Restore is performed into a separate target, not over the working cluster.
+- [ ] Restored PostgreSQL Cluster reaches Ready state.
+- [ ] Expected databases, schemas, roles, and permissions are present.
+- [ ] Known test markers and application-level data checks pass.
+- [ ] PITR restores to a selected time with expected before/after data.
+- [ ] Application can connect and perform a controlled read/write against the restored target.
+- [ ] Actual RPO and RTO are measured and recorded.
+- [ ] Runbook is updated with exact tested commands and outputs.
+- [ ] A second operator could follow the runbook without relying on undocumented knowledge.
+
+### 19.8 DR test result record
+
+Use this template for every backup or recovery exercise:
+
+```text
+DR Test ID:
+Date/time:
+Scenario:
+Source Cluster and PostgreSQL version:
+Backup identifier / recovery point:
+Backup destination (do not include secrets):
+WAL range / target recovery timestamp:
+Recovery target Cluster / namespace:
+Pre-recovery state:
+Commands and configuration reference:
+Restore start time:
+Database Ready time:
+Application validation time:
+Recovered marker / row checks:
+Expected data missing or extra:
+Measured RPO:
+Measured RTO:
+Encryption/key access verified:
+Result: PASS / FAIL / BLOCKED / NOT RUN
+Issues and follow-up:
+```
+
+Never put secret values, access keys, passwords, or private encryption material in the test log.
+
+### 19.9 Recommended DR implementation sequence
+
+1. Finish the current HA functional write/read and controlled failover tests.
+2. Select an independent backup destination and security model (for example, an appropriately protected S3 bucket in a separate account).
+3. Configure CNPG base backups and WAL archiving using the supported mechanism for the installed CNPG version.
+4. Verify a base backup and WAL archive independently of the Kubernetes Pods.
+5. Restore to a separate Cluster and namespace; validate database and application data.
+6. Perform PITR to a known timestamp and compare expected marker rows.
+7. Document full K3s/CNPG rebuild prerequisites and rehearse recovery from loss of all lab VMs.
+8. Measure RPO/RTO, tune backup frequency/retention, and repeat the drill.
+9. If stronger site resilience is required, test a second-region or second-environment restore and application cutover.
+
+**Current DR implementation status:** no independent backup destination, recurring base backup, WAL archive, PITR restore, or full-environment disaster recovery has been confirmed in this lab. These remain planned work. Do not call the environment disaster-recovery ready until independent backups have been restored successfully and the recovery runbook has been rehearsed.
