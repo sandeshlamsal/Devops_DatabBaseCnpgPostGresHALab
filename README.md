@@ -2,7 +2,7 @@
 
 A hands-on learning lab to build, operate, break, and recover a highly available PostgreSQL cluster on Kubernetes using **K3s**, **CloudNativePG (CNPG)**, **Multipass**, and **Argo CD GitOps**.
 
-> **Status:** Kubernetes foundation complete (19 December 2026). All four K3s nodes are `Ready`. Storage validation is complete: the default StorageClass and provisioner are verified, the 1 GiB test PVC is Bound, and the marker file remained readable after deleting and manually recreating the standalone test Pod using the same PVC. All four storage test cases (ST-01 through ST-04) passed. CloudNativePG and PostgreSQL are not installed yet. CloudNativePG and PostgreSQL are not installed yet. This README distinguishes verified setup from planned architecture.
+> **Status:** Kubernetes foundation complete (19 December 2026). All four K3s nodes are `Ready`. Storage validation is complete: the default StorageClass and provisioner are verified, the 1 GiB test PVC is Bound, and the marker file remained readable after deleting and manually recreating the standalone test Pod using the same PVC. All four storage test cases (ST-01 through ST-04) passed. CloudNativePG and PostgreSQL are not installed yet. This README distinguishes verified setup from planned architecture.
 
 ## 1. Goals
 
@@ -594,8 +594,21 @@ multipass exec k3s-server -- sudo k3s kubectl exec -n storage-test storage-test-
 
 - Expected output: K3s persistent storage test
 - Deletion command was run and returned: pod "storage-test-pod" deleted from storage-test namespace.
-- Current state: the original standalone Pod is deleted. The replacement Pod has not yet been created, and the post-recreation read has not yet been confirmed.
-- Result: PENDING. Do not mark this test passed until the replacement Pod is Running and the original marker file is readable.
+- The same Pod manifest was reapplied, referencing the existing `postgres-storage-test` PVC.
+- The replacement Pod reached `Running` on `k3s-worker3`; the PVC remained `Bound` to the same volume `pvc-a26b3a5d-28aa-405b-bd19-ad3a0f4abe3c`.
+- Verification command:
+
+~~~bash
+multipass exec k3s-server -- sudo k3s kubectl exec -n storage-test storage-test-pod -- cat /data/persistence-check.txt
+~~~
+
+- Observed output:
+
+~~~text
+K3s persistent storage test
+~~~
+
+- Result: PASS. The original marker file remained readable after Pod deletion and recreation while retaining the same PVC.
 
 #### Storage test summary
 
