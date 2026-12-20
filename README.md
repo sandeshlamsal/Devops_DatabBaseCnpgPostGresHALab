@@ -2,7 +2,7 @@
 
 A hands-on learning lab to build, operate, break, and recover a highly available PostgreSQL cluster on Kubernetes using **K3s**, **CloudNativePG (CNPG)**, **Multipass**, and **Argo CD GitOps**.
 
-> **Status:** Kubernetes foundation complete (19 December 2026). All four K3s nodes are `Ready`. Storage validation is in progress: the default StorageClass and provisioner are verified, the `storage-test` namespace and 1 GiB test PVC exist, the PVC is Bound, and a test file was successfully written to the mounted volume. Pod-recreation persistence verification is pending. CloudNativePG and PostgreSQL are not installed yet. This README distinguishes verified setup from planned architecture.
+> **Status:** Kubernetes foundation complete (19 December 2026). All four K3s nodes are `Ready`. Storage validation is in progress: the default StorageClass and provisioner are verified, the `storage-test` namespace and 1 GiB test PVC exist, the PVC is Bound, and a test file was successfully written to the mounted volume. The original standalone storage-test Pod has been deleted; manual recreation and post-recreation persistence verification are pending. CloudNativePG and PostgreSQL are not installed yet. This README distinguishes verified setup from planned architecture.
 
 ## 1. Goals
 
@@ -135,7 +135,7 @@ We will implement one phase at a time and record the exact commands, configurati
 - [x] Create a test Pod that mounts the PVC to trigger `WaitForFirstConsumer` provisioning.
 - [x] Verify the test Pod is `Running` and the PVC becomes `Bound`.
 - [x] Write a test file and read it back through the mounted PVC.
-- [ ] Recreate the Pod and verify the file persists on the PVC.
+- [ ] Recreate the standalone test Pod manually and verify the file persists on the PVC.
 - [ ] Create the application `postgres` namespace after the storage test is complete.
 - [x] Document the initial node-local storage behavior and limitations.
 
@@ -345,7 +345,7 @@ We will configure scheduling constraints (such as pod anti-affinity or topology 
 - [x] Isolated `storage-test` namespace created.
 - [x] 1 GiB test PVC `postgres-storage-test` created.
 - [x] Test Pod created and PVC reaches `Bound`.
-- [ ] Persistence verified by recreating the test Pod.
+- [ ] Persistence verified by manually recreating the standalone test Pod.
 - [ ] Application `postgres` namespace created.
 - [ ] CloudNativePG operator installed.
 - [ ] Three-instance PostgreSQL cluster deployed and replication verified.
@@ -593,7 +593,9 @@ multipass exec k3s-server -- sudo k3s kubectl exec -n storage-test storage-test-
 ~~~
 
 - Expected output: K3s persistent storage test
-- Result: PENDING. The file was written successfully, but Pod deletion, recreation, and the post-recreation read have not yet been confirmed.
+- Deletion command was run and returned: pod "storage-test-pod" deleted from storage-test namespace.
+- Current state: the original standalone Pod is deleted. The replacement Pod has not yet been created, and the post-recreation read has not yet been confirmed.
+- Result: PENDING. Do not mark this test passed until the replacement Pod is Running and the original marker file is readable.
 
 #### Storage test summary
 
@@ -607,3 +609,51 @@ multipass exec k3s-server -- sudo k3s kubectl exec -n storage-test storage-test-
 These tests validate basic Kubernetes PVC provisioning and local-path volume mounting. They do not prove PostgreSQL replication, database failover, backup/restore, or storage availability after a worker-node failure. The test volume is node-local and was provisioned on k3s-worker3; do not assume its data can be mounted on another worker.
 
 Safety: Keep the postgres-storage-test PVC intact until ST-04 is complete. The StorageClass reclaim policy is Delete, so deleting the PVC may delete its backing volume and test file.
+
+### 11.8 Kubernetes Pod lifecycle: why the deleted test Pod did not return automatically
+
+During the storage experiment, we deleted the Pod using the kubectl delete pod command. The observed output was:
+
+~~~text
+pod "storage-test-pod" deleted from storage-test namespace
+~~~
+
+The Pod did not automatically return. This is expected because we created it as a **standalone Pod** by applying a Pod manifest. No higher-level controller was configured to maintain a desired replica count.
+
+#### Standalone Pod versus controller-managed Pods
+
+Kubernetes controllers continuously compare actual cluster state with declared desired state. If a controller manages a workload, it can create a replacement Pod when one is deleted or becomes unhealthy.
+
+| Workload type | What manages the Pod? | What happens when its Pod is deleted? |
+|---|---|---|
+| Standalone Pod (kind: Pod) | No Deployment, StatefulSet, or ReplicaSet controller | Kubernetes does not create a replacement Pod. |
+| Deployment | Deployment controller creates/manages a ReplicaSet; ReplicaSet maintains the replica count | A replacement Pod is created to restore the desired count. |
+| ReplicaSet | ReplicaSet controller | A replacement Pod is created to restore the desired count. |
+| StatefulSet | StatefulSet controller | A replacement Pod is created with the same stable ordinal identity, subject to scheduling and storage constraints. |
+
+A Deployment commonly manages stateless applications such as web servers. A StatefulSet is designed for workloads that need stable Pod identities and persistent-volume associations. For this lab, CloudNativePG will manage the PostgreSQL cluster and its database Pods; we will not manually build a PostgreSQL Deployment.
+
+#### Why we intentionally used a standalone Pod for the storage test
+
+The immediate goal is to isolate and understand PVC behavior:
+
+1. Create a PVC.
+2. Mount it in a Pod.
+3. Write a marker file to the mounted directory.
+4. Delete the Pod but keep the PVC.
+5. Manually create a new Pod that references the same PVC.
+6. Read the marker file from the new Pod.
+
+This makes the storage experiment explicit: the Pod is replaceable, while the PVC is retained. If the file is still present after the new Pod mounts the claim, that demonstrates persistence across Pod replacement on this local-path volume.
+
+**Important distinction:** A PVC preserves a claim to storage; it does not make node-local storage highly available. The test volume was provisioned on k3s-worker3. The data may not be available if that worker or its local disk is unavailable. Pod recreation on another node is not equivalent to a successful storage failover.
+
+#### Key concepts learned
+
+- **Pod lifecycle:** A Pod can be deleted and replaced; a Pod is not itself a durable database.
+- **Desired state:** Controllers such as Deployments, ReplicaSets, and StatefulSets work to maintain the requested workload state.
+- **Replica count:** A Deployment with three replicas asks Kubernetes to keep three matching Pods running; deleting one normally causes a replacement to be created.
+- **Persistent storage:** A Pod can be replaced while its PVC remains, allowing a new Pod to mount the same claim when the storage topology permits it.
+- **Database HA:** Recreating a Pod is not the same as PostgreSQL primary failover. CloudNativePG will manage PostgreSQL roles, replication, and failover in later phases.
+
+For the current ST-04 test, manually reapply the same Pod manifest from section 11.6. Then wait for it to become Running and read /data/persistence-check.txt. Keep the PVC; do not delete it before the test is complete.
