@@ -41,6 +41,7 @@ Useful official references:
 - [CloudNativePG installation and upgrades](https://cloudnative-pg.io/documentation/current/installation_upgrade/)
 
 - [CloudNativePG documentation](https://cloudnative-pg.io/documentation/)
+- [CloudNativePG FAQ: why use an operator?](https://cloudnative-pg.io/docs/current/faq/)
 - [CloudNativePG architecture](https://cloudnative-pg.io/docs/current/architecture/)
 - [CloudNativePG installation](https://cloudnative-pg.io/documentation/current/installation_upgrade/)
 - [CloudNativePG backup and recovery](https://cloudnative-pg.io/documentation/current/backup/)
@@ -277,7 +278,7 @@ The Mac must be powered on, awake, and connected to Tailscale. We will not expos
 
 ---
 
-**Next step:** Create the application `postgres` namespace, then review current CloudNativePG compatibility and installation guidance before installing the operator.
+**Next step:** Install the CloudNativePG operator into `cnpg-system`, verify its Deployment and custom resource definitions (CRDs), then create the PostgreSQL Cluster resource in `postgres`.
 
 
 ## 10. Current build progress and verified configuration (19 December 2026)
@@ -708,7 +709,104 @@ The `storage-test` namespace remains separate for the completed PVC experiment. 
 
 Official references:
 
-- https://cloud-native-pg.io/releases/cloudnative-pg-1-31.0-released/
+- https://cloudnative-pg.io/releases/cloudnative-pg-1-31.0-released/
 - https://github.com/cloudnative-pg/cloudnative-pg/blob/main/docs/src/supported_releases.md
 - https://cloudnative-pg.io/documentation/current/installation_upgrade/
 
+
+
+### 12.1 CloudNativePG (CNPG) versus the CNPG operator
+
+This distinction is important when learning how PostgreSQL is managed on Kubernetes.
+
+#### What is CNPG?
+
+**CNPG** is the short name for **CloudNativePG**. It is the open-source Kubernetes-native PostgreSQL project and solution. It provides the operator, PostgreSQL container images, Kubernetes resource definitions, and the automation used to manage PostgreSQL workloads.
+
+CloudNativePG introduces a Kubernetes custom resource named \`Cluster\`. Instead of manually creating and wiring together PostgreSQL Pods, replication settings, and Services, we describe the desired database cluster in a declarative YAML manifest. The operator works to make the actual environment match that desired configuration.
+
+#### What is an operator?
+
+A Kubernetes **operator** is software that extends Kubernetes' normal controller pattern to manage a complex application. It understands application-specific operations and continuously observes resources, compares actual state with desired state, and takes action when they differ.
+
+For a PostgreSQL database, this requires more than restarting a container. The management software must understand database roles, replication, recovery, and which instance should accept writes.
+
+#### How CNPG and its operator relate
+
+| Term | Meaning in this lab |
+|---|---|
+| CloudNativePG (CNPG) | The complete open-source project and PostgreSQL-on-Kubernetes solution. |
+| CNPG operator | The controller software installed into Kubernetes. It watches CNPG resources and manages PostgreSQL clusters. |
+| CNPG \`Cluster\` resource | The custom Kubernetes object (kind: \`Cluster\`) where we declare the desired PostgreSQL cluster configuration. |
+| PostgreSQL instances | The actual PostgreSQL database processes running in Pods, managed by the operator. |
+
+A simple analogy: **CNPG is the solution; the operator is its manager; the PostgreSQL instances are the database servers it manages.**
+
+#### What the operator does for us
+
+For this lab, the operator will manage tasks such as:
+
+- Creating and maintaining the requested PostgreSQL instances.
+- Initializing a primary and configuring standby replication.
+- Monitoring cluster state and recovering failed database instances.
+- Promoting a suitable standby during an automatic failover.
+- Performing planned switchovers.
+- Maintaining operator-managed read/write and read-only Services.
+- Managing PVCs used for each PostgreSQL instance.
+- Supporting declarative PostgreSQL configuration and backup/recovery workflows.
+
+The operator does not make the underlying storage magically highly available. Our current \`local-path\` volumes are node-local, so storage recovery after a worker failure remains a separate concern and test.
+
+#### Why the installation command installs an operator
+
+The manifest we plan to apply is the official CloudNativePG release manifest:
+
+\`\`\`bash
+multipass exec k3s-server -- sudo k3s kubectl apply --server-side -f https://raw.githubusercontent.com/cloud-native-pg/cloud-native-pg/release-1.31/releases/cnpg-1.31.0.yaml
+\`\`\`
+
+This installs the operator and its supporting Kubernetes resources, including the custom resource definitions (CRDs) that teach the Kubernetes API about CNPG resources. It does **not** mean our PostgreSQL database cluster has already been created.
+
+The planned namespace separation is:
+
+- \`cnpg-system\`: runs the CloudNativePG operator Deployment, normally named \`cnpg-controller-manager\`.
+- \`postgres\`: holds the PostgreSQL \`Cluster\` custom resource and the database resources managed for that cluster.
+
+The operator is installed once for the Kubernetes cluster; it can manage PostgreSQL Cluster resources in the namespaces it watches, including our dedicated \`postgres\` namespace.
+
+#### How the pieces fit together
+
+\`\`\`text
+Kubernetes cluster
+|
++-- cnpg-system namespace
+|   +-- CNPG operator (cnpg-controller-manager)
+|       +-- watches CNPG resources through the Kubernetes API
+|       +-- reconciles desired and actual database state
+|
++-- postgres namespace
+    +-- CNPG Cluster custom resource (desired configuration)
+    +-- PostgreSQL instance Pod: primary
+    +-- PostgreSQL instance Pod: standby
+    +-- PostgreSQL instance Pod: standby
+    +-- PVCs for database storage
+    +-- operator-managed Services (-rw and -ro)
+\`\`\`
+
+For our target three-instance setup, we will declare three instances in the CNPG \`Cluster\` resource. The operator will manage one primary and two standby replicas, subject to successful scheduling, storage, and replication.
+
+#### Installation and database deployment are separate steps
+
+1. Install the CNPG operator and its CRDs.
+2. Verify the operator Deployment is available and the Kubernetes API recognizes the CNPG \`Cluster\` kind.
+3. Apply a CNPG \`Cluster\` manifest in the \`postgres\` namespace.
+4. Verify the PostgreSQL Pods, PVCs, Services, primary role, and standby replication.
+
+**Current status:** This section documents the concepts and intended architecture. As of this README update, the operator installation and PostgreSQL cluster deployment are still pending; no installation success is claimed.
+
+Official references:
+
+- [CloudNativePG documentation](https://cloudnative-pg.io/documentation/)
+- [CloudNativePG FAQ — why use an operator instead of a PostgreSQL container?](https://cloudnative-pg.io/docs/current/faq/)
+- [CloudNativePG operator configuration and default namespace](https://cloudnative-pg.io/docs/current/operator_conf/)
+- [CloudNativePG installation and upgrades](https://cloudnative-pg.io/documentation/current/installation_upgrade/)
