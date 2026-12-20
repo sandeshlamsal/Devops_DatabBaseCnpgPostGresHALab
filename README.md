@@ -1287,3 +1287,163 @@ cnpg-controller-manager-7ddcbd45c5-54zn4   1/1     Running   0          10h   10
 ```
 
 **Result:** PASS — the CNPG controller manager is Ready (1/1), Running, with zero restarts at the time of this check. The operator Pod is currently scheduled on `k3s-worker2`. This is separate from the three PostgreSQL database instances we will deploy in the `postgres` namespace.
+
+
+## 15. CNPG Cluster API field checks and configuration reference — 20 December 2026
+
+Before creating the PostgreSQL Cluster resource, we used Kubernetes \`kubectl explain\` against the installed CNPG API to inspect the fields supported by this cluster. These checks are read-only; they do not create or modify Kubernetes resources.
+
+All commands below are run from the Mac host (Termius SSH session), with \`kubectl\` executed through the K3s server VM.
+
+### 15.1 Confirm the Cluster specification
+
+Command:
+
+\`\`\`bash
+multipass exec k3s-server -- sudo k3s kubectl explain cluster.spec --api-version=postgresql.cnpg.io/v1
+\`\`\`
+
+Observed API identity:
+
+\`\`\`text
+GROUP:      postgresql.cnpg.io
+KIND:       Cluster
+VERSION:    v1
+FIELD:      spec <Object>
+\`\`\`
+
+The output confirmed that \`spec\` supports, among other fields:
+
+| Field | Purpose |
+|---|---|
+| \`instances\` | Required number of PostgreSQL instances |
+| \`affinity\` | Pod placement and anti-affinity rules |
+| \`storage\` | Persistent volume claim configuration |
+| \`resources\` | CPU and memory requests/limits for generated Pods |
+| \`postgresql\` | PostgreSQL-specific configuration (to be inspected separately) |
+| \`backup\` | Backup configuration |
+| \`bootstrap\` | Initial cluster creation or recovery instructions |
+| \`enablePDB\` | Controls operator-managed PodDisruptionBudget resources |
+| \`enableSuperuserAccess\` | Controls operator handling of the superuser password |
+| \`imageName\` | PostgreSQL container image |
+| \`failoverDelay\` | Delay before triggering failover after primary health failure |
+
+Important: the initial field listing is not the complete schema. Inspect nested fields with additional \`kubectl explain\` commands before using them.
+
+### 15.2 Inspect storage configuration
+
+Command:
+
+\`\`\`bash
+multipass exec k3s-server -- sudo k3s kubectl explain cluster.spec.storage --api-version=postgresql.cnpg.io/v1
+\`\`\`
+
+Fields confirmed:
+
+| Field | Meaning |
+|---|---|
+| \`size\` | Requested storage size per PostgreSQL instance; required unless specified in the PVC template |
+| \`storageClass\` | StorageClass used for generated PVCs; defaults to the cluster's default StorageClass when omitted |
+| \`pvcTemplate\` | Template for customizing generated PersistentVolumeClaims |
+| \`resizeInUseVolumes\` | Whether existing PVCs may be resized; defaults to true |
+
+**Proposed lab values (not yet applied):**
+
+\`\`\`yaml
+storage:
+  size: 5Gi
+  storageClass: local-path
+\`\`\`
+
+With three instances, this requests three separate 5 GiB PVCs (15 GiB requested in total). The current \`local-path\` provisioner is node-local and has reclaim policy \`Delete\`; do not delete the database PVCs casually. PostgreSQL replication copies database changes between instances, but it does not make a node-local volume itself shared or portable.
+
+### 15.3 Inspect resource requests and limits
+
+Command:
+
+\`\`\`bash
+multipass exec k3s-server -- sudo k3s kubectl explain cluster.spec.resources --api-version=postgresql.cnpg.io/v1
+\`\`\`
+
+Fields confirmed:
+
+- \`requests\`: minimum CPU and memory requested for scheduling.
+- \`limits\`: maximum CPU and memory allowed.
+- \`claims\`: resource claims; associated with Kubernetes Dynamic Resource Allocation and not needed for this basic lab.
+
+**Proposed starting values per PostgreSQL instance (not yet applied):**
+
+\`\`\`yaml
+resources:
+  requests:
+    cpu: "250m"
+    memory: "512Mi"
+  limits:
+    cpu: "1"
+    memory: "1Gi"
+\`\`\`
+
+For three instances, the aggregate requests are 750 millicores (0.75 CPU) and 1.5 GiB memory. Requests affect scheduling; limits cap container usage. These are conservative learning-lab starting values, not production sizing. Check actual usage after deployment and adjust if needed.
+
+### 15.4 Inspect Pod scheduling and anti-affinity
+
+Command:
+
+\`\`\`bash
+multipass exec k3s-server -- sudo k3s kubectl explain cluster.spec.affinity --api-version=postgresql.cnpg.io/v1
+\`\`\`
+
+Fields confirmed:
+
+| Field | Purpose |
+|---|---|
+| \`nodeSelector\` | Restricts Pods to nodes matching the specified labels |
+| \`nodeAffinity\` | Expresses more flexible node placement rules |
+| \`enablePodAntiAffinity\` | Enables CNPG's Pod anti-affinity behavior; enabled by default unless set to false |
+| \`podAntiAffinityType\` | \`preferred\` or \`required\`; required is a hard scheduling constraint |
+| \`topologyKey\` | Defines the topology boundary used for anti-affinity, such as \`kubernetes.io/hostname\` |
+| \`additionalPodAffinity\` | Adds Pod affinity terms |
+| \`additionalPodAntiAffinity\` | Adds or, when default anti-affinity is disabled, supplies Pod anti-affinity terms |
+| \`tolerations\` | Allows Pods to schedule onto nodes with matching taints |
+
+**Proposed lab values (not yet applied):**
+
+\`\`\`yaml
+affinity:
+  enablePodAntiAffinity: true
+  podAntiAffinityType: required
+  topologyKey: kubernetes.io/hostname
+  nodeSelector:
+    cnpg-role: postgres-worker
+\`\`\`
+
+The custom node label \`cnpg-role=postgres-worker\` is intended to select the three worker nodes. The label alone does not spread Pods; anti-affinity is the separate rule that prevents two CNPG instances from sharing the same hostname topology.
+
+With three instances and three eligible workers, the target is one instance per worker. Because the anti-affinity type is \`required\`, an instance can remain Pending if fewer than three eligible workers are available. This is an intentional availability-versus-placement trade-off for this exercise. Verify actual Pod placement after deployment; configuration intent is not proof of placement.
+
+### 15.5 Field-check status and next inspection
+
+| Check | Result |
+|---|---|
+| \`cluster.spec\` | Inspected successfully |
+| \`cluster.spec.storage\` | Inspected successfully |
+| \`cluster.spec.resources\` | Inspected successfully |
+| \`cluster.spec.affinity\` | Inspected successfully |
+| Proposed storage, resources, and scheduling YAML | Reference only; not applied |
+| \`cluster.spec.postgresql\` | Not yet inspected |
+| PostgreSQL Cluster resource | Not created |
+
+Next read-only check:
+
+\`\`\`bash
+multipass exec k3s-server -- sudo k3s kubectl explain cluster.spec.postgresql --api-version=postgresql.cnpg.io/v1
+\`\`\`
+
+After reviewing the PostgreSQL-specific fields, assemble and review the complete manifest before applying it.
+
+Official references:
+- [CloudNativePG 1.31 API reference](https://cloud-native-pg.io/docs/1.31/cloudnative-pg.v1/)
+- [CloudNativePG 1.31 quickstart](https://cloud-native-pg.io/docs/1.31/quickstart/)
+- [CloudNativePG 1.31 scheduling](https://cloud-native-pg.io/docs/1.31/scheduling/)
+- [CloudNativePG 1.31 resource management](https://cloud-native-pg.io/docs/1.31/resource_management/)
+- [CloudNativePG 1.31 storage](https://cloud-native-pg.io/docs/1.31/storage/)
