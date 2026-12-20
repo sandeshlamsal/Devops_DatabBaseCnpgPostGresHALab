@@ -148,7 +148,7 @@ We will implement one phase at a time and record the exact commands, configurati
 
 - [x] Review CloudNativePG compatibility: operator 1.31.0 supports Kubernetes 1.37; record the official release and installation references.
 - [x] Create and verify the `postgres` namespace (`Active`).
-- [ ] Install the operator using the official pinned 1.31.0 release manifest.
+- [ ] Install the operator using the official CNPG Helm chart 0.30.0 (operator app version 1.31.0).
 - [ ] Verify operator Pods and CRDs.
 - [ ] Confirm the Kubernetes API recognizes the CNPG `Cluster` resource.
 
@@ -810,3 +810,174 @@ Official references:
 - [CloudNativePG FAQ — why use an operator instead of a PostgreSQL container?](https://cloudnative-pg.io/docs/current/faq/)
 - [CloudNativePG operator configuration and default namespace](https://cloudnative-pg.io/docs/current/operator_conf/)
 - [CloudNativePG installation and upgrades](https://cloudnative-pg.io/documentation/current/installation_upgrade/)
+
+
+## 13. CloudNativePG installation preparation and manifest URL troubleshooting — 19 December 2026
+
+This section records the follow-up steps taken while preparing to install the CloudNativePG (CNPG) operator. **The operator installation has not yet been confirmed.** Do not mark the operator as installed until the Helm command completes and the Deployment, Pods, and CRDs are verified.
+
+### 13.1 Initial official manifest URL returned HTTP 404
+
+The first installation approach followed the documented server-side apply command for the pinned CNPG 1.31.0 release manifest:
+
+```bash
+multipass exec k3s-server -- sudo k3s kubectl apply --server-side -f https://raw.githubusercontent.com/cloud-native-pg/cloud-native-pg/release-1.31/releases/cnpg-1.31.0.yaml
+```
+
+Observed error:
+
+```text
+error: unable to read URL "https://raw.githubusercontent.com/cloud-native-pg/cloud-native-pg/release-1.31/releases/cnpg-1.31.0.yaml", server reported 404 Not Found, status code=404
+```
+
+To determine whether this was a Kubernetes fetch issue or whether the URL itself was unavailable, the URL was tested directly from the Mac host (Termius SSH session):
+
+```bash
+curl -I -L https://raw.githubusercontent.com/cloud-native-pg/cloud-native-pg/release-1.31/releases/cnpg-1.31.0.yaml
+```
+
+Observed response:
+
+```text
+HTTP/2 404
+content-security-policy: default-src 'none'; style-src 'unsafe-inline'; sandbox
+strict-transport-security: max-age=31536000
+x-content-type-options: nosniff
+x-frame-options: deny
+x-xss-protection: 1; mode=block
+```
+
+**Diagnosis:** The raw GitHub URL itself returned HTTP 404 from the Mac host. This is not evidence of a K3s API or Kubernetes RBAC problem. No CNPG resources were successfully installed by this attempt. Do not keep retrying this URL unless the official release asset location is independently verified.
+
+### 13.2 Helm installed inside the K3s server VM
+
+Helm was selected as the alternative installation method using the official CloudNativePG Helm chart repository.
+
+The Helm executable was installed inside the Ubuntu `k3s-server` VM at:
+
+```text
+/usr/local/bin/helm
+```
+
+Verification command, run from the Mac host:
+
+```bash
+multipass exec k3s-server -- helm version
+```
+
+Observed output:
+
+```text
+version.BuildInfo{Version:"v3.22.2", GitCommit:"408a02119ceab973b89c93f17bd2b00400dc9ae5", GitTreeState:"clean", GoVersion:"go1.26.11"}
+```
+
+**Result:** PASS. Helm is installed and executable inside `k3s-server`. Helm commands in the next steps are run against the K3s cluster from this VM.
+
+### 13.3 Add the official CNPG Helm repository
+
+Command:
+
+```bash
+multipass exec k3s-server -- helm repo add cnpg https://cloudnative-pg.github.io/charts
+```
+
+Observed user confirmation: `Cnpg added`.
+
+The repository alias is `cnpg`; the chart repository URL is `https://cloudnative-pg.github.io/charts`.
+
+### 13.4 Update Helm repository metadata
+
+Command:
+
+```bash
+multipass exec k3s-server -- helm repo update
+```
+
+Observed user confirmation: `Updated`.
+
+This refreshes the local Helm repository index so the available chart versions can be searched.
+
+### 13.5 Inspect available CNPG chart versions
+
+Command:
+
+```bash
+multipass exec k3s-server -- helm search repo cnpg/cloudnative-pg --versions
+```
+
+Relevant observed result:
+
+```text
+cnpg/cloudnative-pg     0.30.0          1.31.0          CloudNativePG Operator Helm Chart
+cnpg/cloudnative-pg     0.29.2          1.30.2          CloudNativePG Operator Helm Chart
+cnpg/cloudnative-pg     0.29.1          1.30.1          CloudNativePG Operator Helm Chart
+cnpg/cloudnative-pg     0.29.0          1.30.0          CloudNativePG Operator Helm Chart
+```
+
+The selected chart is **0.30.0**, whose application version is **1.31.0**. The lab's K3s nodes run `v1.37.4+k3s1`; the earlier compatibility review recorded CNPG 1.31.x support for Kubernetes 1.37.
+
+### 13.6 Planned Helm installation command — not yet confirmed as run
+
+The next command provided for the user is:
+
+```bash
+multipass exec k3s-server -- helm upgrade --install cnpg cnpg/cloudnative-pg \
+  --namespace cnpg-system \
+  --create-namespace \
+  --version 0.30.0
+```
+
+Command explanation:
+
+- `helm upgrade --install`: install the release if it does not exist, or upgrade it if it already exists.
+- `cnpg`: Helm release name.
+- `cnpg/cloudnative-pg`: chart reference from the repository added above.
+- `--namespace cnpg-system`: place the operator in its dedicated namespace.
+- `--create-namespace`: create `cnpg-system` if it does not exist.
+- `--version 0.30.0`: pin the chart version; its listed application version is CNPG 1.31.0.
+
+**Status at the time of this documentation update:** Helm v3.22.2 is verified; the CNPG Helm repository is added and updated; chart 0.30.0 / operator 1.31.0 is identified. The Helm installation command has been provided but the user has not yet reported running it. Therefore, the operator is still **not verified as installed**.
+
+### 13.7 Verification steps after installation
+
+After the Helm installation command completes, verify the release and operator workload. Run these individually and record the actual output:
+
+```bash
+multipass exec k3s-server -- helm list -n cnpg-system
+```
+
+```bash
+multipass exec k3s-server -- sudo k3s kubectl get pods -n cnpg-system
+```
+
+```bash
+multipass exec k3s-server -- sudo k3s kubectl rollout status deployment/cnpg-controller-manager -n cnpg-system
+```
+
+Then inspect the CNPG CRDs and confirm that Kubernetes recognizes the Cluster resource:
+
+```bash
+multipass exec k3s-server -- sudo k3s kubectl get crds | grep cnpg
+```
+
+```bash
+multipass exec k3s-server -- sudo k3s kubectl api-resources --api-group=postgresql.cnpg.io
+```
+
+Do not proceed to creating the PostgreSQL `Cluster` custom resource until the operator Deployment is available and the CRD/API resource is present.
+
+### 13.8 Current status summary
+
+| Item | Status |
+|---|---|
+| Helm installed in `k3s-server` | Verified — v3.22.2 |
+| CNPG Helm repository added | Confirmed |
+| Helm repository index updated | Confirmed |
+| Chart 0.30.0 / app version 1.31.0 found | Confirmed |
+| Direct release manifest URL | HTTP 404 from Mac host |
+| CNPG Helm release installed | Pending user execution/confirmation |
+| Operator Pod and Deployment healthy | Not yet checked |
+| CNPG Cluster CRD/API resource available | Not yet checked |
+| PostgreSQL database cluster deployed | Not started |
+
+**Next action:** Run the Helm installation command in section 13.6, share its complete output, and then perform the verification steps in section 13.7.
