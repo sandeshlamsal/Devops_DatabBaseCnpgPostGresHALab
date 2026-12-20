@@ -1898,3 +1898,238 @@ Synchronous replication and its availability/latency trade-offs are deferred to 
 | Synchronous replication | Deferred |
 
 The next planned exercise is to create a small test table and insert a row on the primary, then query a standby to verify that the row has replicated. That write/read test has **not** yet been confirmed completed. After that, inspect CNPG primary/standby services and plan a controlled failover exercise. Do not delete PostgreSQL PVCs during these tests.
+
+
+## 18. PostgreSQL HA validation plan — use cases, failure scenarios, edge cases, and acceptance criteria
+
+**Purpose:** Define the tests required to evaluate the availability, replication, recovery, and data-protection behavior of this CNPG lab. This is a test plan, not a claim that every scenario has already passed. Each test must be run deliberately, its actual output recorded, and its result marked PASS, FAIL, BLOCKED, or NOT RUN.
+
+### 18.1 Current environment and important limitations
+
+Current design:
+
+- Four Multipass VMs: one K3s server/control plane and three worker nodes.
+- CNPG operator version 1.31.0.
+- PostgreSQL Cluster resource: `postgres-ha`, namespace `postgres`.
+- Three instances, currently one primary and two asynchronous standbys.
+- One instance per worker, enforced by worker node selector and required hostname anti-affinity.
+- Three separate 5Gi PVCs using K3s `local-path`.
+- The `local-path` StorageClass has reclaim policy `Delete`; the backing storage is node-local.
+- The latest confirmed state is 3/3 instances Ready, all three PVCs Bound, and both standbys reporting `streaming` with `sync_state=async`.
+
+These constraints affect what HA means in this lab:
+
+1. **Asynchronous replication:** the primary does not wait for standby acknowledgement. A sudden primary failure can lose transactions that were committed on the primary but had not reached the promoted standby.
+2. **Node-local storage:** a worker's local-path volume is not shared storage and does not automatically move to another worker if that worker or its disk is lost. PostgreSQL replicas have separate data volumes.
+3. **Three workers are required by current hard placement rules:** if one worker is unavailable, there may be no eligible spare worker for a replacement instance. The remaining two database instances may still provide service, but the cluster cannot return to three instances until a suitable worker and storage are available.
+4. **One lab is not a production SLA:** these exercises validate behavior in this specific environment. They do not prove protection against host loss, site loss, correlated failures, or all forms of data loss.
+
+### 18.2 Test execution rules and safety gates
+
+Before every disruptive test:
+
+- Confirm the cluster is healthy and 3/3 Ready.
+- Confirm which instance is primary and which are standbys.
+- Confirm both standbys are streaming before recording a baseline.
+- Insert a uniquely identifiable test marker and verify it on the primary and replicas where appropriate.
+- Record timestamps, commands, outputs, Pod placement, PVC state, and any client-visible interruption.
+- Decide in advance how to stop the test and how to recover.
+- Run one failure scenario at a time. Restore a healthy baseline before proceeding to the next test.
+- Do not delete PostgreSQL PVCs or PVs as a troubleshooting shortcut.
+- Do not run simultaneous primary, worker, storage, or network failure tests.
+- Do not assume that a Pod being Running means PostgreSQL is accepting connections or that replication is current.
+
+**Baseline commands** (run from the Mac host):
+
+```bash
+# CNPG cluster status
+multipass exec k3s-server -- sudo k3s kubectl get cluster postgres-ha -n postgres
+
+# Pods, readiness, restart counts, and worker placement
+multipass exec k3s-server -- sudo k3s kubectl get pods -n postgres -o wide
+
+# Persistent volume claims
+multipass exec k3s-server -- sudo k3s kubectl get pvc -n postgres
+
+# CNPG operator health
+multipass exec k3s-server -- sudo k3s kubectl get pods -n cnpg-system
+```
+
+**Replication baseline query** (run against the current primary; substitute the actual primary Pod name if it changes):
+
+```bash
+multipass exec k3s-server -- sudo k3s kubectl exec -n postgres postgres-ha-1 -- \
+  psql -U postgres -d postgres -c \
+  "SELECT application_name, client_addr, state, sync_state FROM pg_stat_replication;"
+```
+
+Do not hard-code `postgres-ha-1` in future automation: after failover, the primary may be a different instance. Discover the current primary from the CNPG Cluster status and/or the CNPG read-write Service endpoints before running primary-only commands.
+
+### 18.3 Functional and replication use cases
+
+| ID | Use case | Test activity | Acceptance evidence | Status |
+|---|---|---|---|---|
+| F-01 | Initial cluster health | Check CNPG Cluster, Pods, PVCs, and operator | Cluster healthy; 3/3 Ready; Pods Running; PVCs Bound | PASS — baseline observed |
+| F-02 | Primary identification | Identify current primary using CNPG status and PostgreSQL role | One instance is primary; other two are standbys | Partially verified — primary reported as postgres-ha-1 |
+| F-03 | Streaming replication | Query `pg_stat_replication` on primary | Two standbys show `state=streaming` | PASS — both observed |
+| F-04 | Application write | Create a test table and insert a uniquely identified row through the primary/write endpoint | Insert succeeds and row can be read from primary | NOT RUN |
+| F-05 | Replicated read | Query the same marker from each standby after allowing for replication delay | Marker appears on both standbys; record observed lag | NOT RUN |
+| F-06 | Write endpoint routing | Connect through CNPG read-write Service and perform a write | Endpoint routes to current primary; write succeeds | NOT RUN |
+| F-07 | Read-only endpoint routing | Connect through CNPG read-only or replica Service, as appropriate | Requests reach standby instances; read works; writes are rejected on a read-only standby endpoint | NOT RUN |
+| F-08 | Role consistency | Inspect PostgreSQL recovery/role state on all instances | Exactly one writable primary; other instances are in recovery/standby mode | NOT RUN |
+| F-09 | Replication lag | Inspect replay/receive positions and time/byte lag while generating test writes | Lag is measured and returns to an acceptable level after writes stop | NOT RUN |
+| F-10 | Application reconnect | Keep a client session or simple loop running during a controlled switchover | Client detects connection interruption and reconnects to the new primary through the stable write endpoint | NOT RUN |
+
+For F-04 and F-05, use a unique marker value (for example a timestamp or UUID) so the test can distinguish the current test row from previous runs. Do not use the standby to perform writes. Physical PostgreSQL standbys are read-only.
+
+### 18.4 Pod and instance failure scenarios
+
+| ID | Failure scenario | Controlled test | Expected behavior to verify | Safety / notes | Status |
+|---|---|---|---|---|---|
+| P-01 | Standby Pod deletion | Delete one standby Pod only | CNPG recreates the instance Pod; its existing PVC is reused; instance rejoins replication | Confirm target is a standby first. Never delete its PVC. | NOT RUN |
+| P-02 | Primary Pod deletion | Delete the current primary Pod in a controlled window | Observe CNPG recovery/failover behavior; identify new primary; verify write endpoint and application reconnect | Disruptive. Record data marker before/after and measure outage. Do not assume outcome or zero data loss. | NOT RUN |
+| P-03 | Standby PostgreSQL process/container restart | Use a controlled method supported by CNPG/Kubernetes and observe recovery | Instance returns Ready and resumes streaming | Avoid manually editing operator-managed Pod specs. | NOT RUN |
+| P-04 | One standby unavailable | Make one standby unavailable using a controlled Pod-level test | Primary remains available; remaining standby stays connected; unavailable standby recovers when restored | Cluster is degraded while one replica is unavailable. | NOT RUN |
+| P-05 | Both standbys unavailable | Only in a planned experiment, make both standbys unavailable | Determine whether primary continues to accept writes; observe degraded protection and recovery | High risk: no standby redundancy during test. Do not combine with primary failure. | NOT RUN |
+| P-06 | Repeated instance restart | Restart one instance more than once, with health checks between attempts | CNPG converges back to healthy state without duplicate primary roles | Run only after single-restart behavior is understood. | NOT RUN |
+
+A Pod deletion test is not the same as a worker loss test. When a Pod is recreated on the same worker and reuses the same PVC, the local-path data may remain available. That does not prove the volume can be recovered after the worker's local disk is lost.
+
+### 18.5 Primary switchover and failover scenarios
+
+| ID | Scenario | Test activity | Acceptance evidence | Status |
+|---|---|---|---|---|
+| HA-01 | Planned switchover | Use the supported CNPG switchover procedure to promote a healthy standby | New primary is identified; old primary rejoins as standby; exactly one primary exists; replication resumes | NOT RUN |
+| HA-02 | Unplanned primary failure | Simulate a controlled primary instance failure after baseline and backup checks | CNPG detects failure and promotes an eligible standby; stable write endpoint follows the new primary | NOT RUN |
+| HA-03 | Primary returns after failover | Restore the former primary instance | Former primary safely rejoins as standby or is recovered by CNPG; no split-brain / two writable primaries | NOT RUN |
+| HA-04 | Failover with replica lag | Generate writes and observe replication lag before a planned failure simulation | Record which marker transactions survived; quantify possible asynchronous data loss | NOT RUN |
+| HA-05 | Failover when one standby is unavailable | First make one standby unavailable, then perform a separately approved primary-failure test | Remaining eligible standby behavior and recovery are documented | NOT RUN |
+| HA-06 | No eligible standby | In a disposable/recoverable test window, make standbys unavailable and observe behavior | Document whether the cluster remains unavailable for writes rather than promoting an unsafe/absent candidate | NOT RUN |
+
+For every failover test, record: failure start time, detection time, promotion time, new primary, write endpoint recovery time, client error window, last committed marker visible after promotion, and time until all instances are healthy again.
+
+**Asynchronous replication warning:** a standby can be behind the primary at failure time. Do not define success as “no data loss” unless the test proves it for the exact failure and workload. A successful promotion and resumed writes can coexist with loss of recent asynchronous transactions.
+
+### 18.6 Worker, node, and scheduling edge cases
+
+| ID | Scenario | Test activity | What to verify | Safety / limitation | Status |
+|---|---|---|---|---|---|
+| N-01 | Worker cordon | Cordon one worker without deleting Pods | Observe scheduling eligibility and whether any replacement can be scheduled | Existing Pod stays on its node; cordon does not itself move it. | NOT RUN |
+| N-02 | Worker drain | Drain a worker only after reviewing PDB, local storage, and CNPG behavior | Observe eviction handling, Pod replacement, and PVC attachment/provisioning | A local-path PVC is node-local; replacement may remain Pending if its volume cannot be used elsewhere. Do not force deletion. | NOT RUN |
+| N-03 | Worker VM stop/restart | Only after backup and recovery plan, stop one worker VM and observe cluster behavior; restore it afterward | Remaining database service, affected instance state, local volume recovery, and replica rejoin | Disruptive. A stopped VM makes its local disk unavailable. Do not combine with another failure. | NOT RUN |
+| N-04 | Worker permanently lost | Model loss of one worker/disk in a separate disposable or restored lab | Demonstrate recovery from replica/backup and provision replacement capacity | Current local-path setup does not provide portable shared storage. Do not destroy the only copy of data. | BLOCKED — requires a safe recovery plan |
+| N-05 | One eligible worker missing | Temporarily remove/disable one worker from scheduling in a controlled test | Required anti-affinity prevents co-location; replacement instance may remain Pending | This is an intentional scheduling constraint. | NOT RUN |
+| N-06 | Node label removed | Remove `cnpg-role=postgres-worker` from one worker only during a planned test | Existing Pod placement and future scheduling behavior are observed; restore label afterward | Do not remove labels from all workers. | NOT RUN |
+| N-07 | Resource pressure | In a controlled test, observe scheduling and Pod behavior under CPU/memory pressure | Pod conditions, events, throttling/OOM behavior, and recovery are recorded | Do not intentionally exhaust the Mac host or all worker memory. | NOT RUN |
+| N-08 | Worker returns | Restart/re-enable a previously unavailable worker | Node becomes Ready; instance recovers/rejoins; cluster returns to 3/3 Ready | Depends on local PVC and database recovery state. | NOT RUN |
+
+Because the current affinity uses `podAntiAffinityType: required` and only three nodes are labelled as eligible, losing one worker can prevent a replacement instance from scheduling. Consider whether a fourth eligible worker or a different storage architecture is needed for stronger node-failure recovery.
+
+### 18.7 Storage and data-protection edge cases
+
+| ID | Scenario | Test activity | Expected evidence / learning | Safety | Status |
+|---|---|---|---|---|---|
+| S-01 | PVC binding | Inspect all instance PVCs | Each instance has its own Bound PVC | Already verified in baseline. | PASS |
+| S-02 | Pod recreation with same PVC | Recreate a non-production test Pod using its existing PVC and verify a marker | Data survives Pod recreation when the same volume remains available | Prior storage-test namespace demonstrated this for a separate test PVC; not a worker-loss test. | PASS — separate storage test |
+| S-03 | PVC capacity | Monitor PVC usage and available filesystem space | Alert/threshold behavior and capacity headroom are understood | Do not fill production-like database volumes to 100%. | NOT RUN |
+| S-04 | Disk full | Simulate only in a disposable environment with a recovery path | PostgreSQL behavior, write failures, alerts, and recovery after space is restored | Do not fill the actual database PVCs in this lab. | BLOCKED — needs disposable test storage |
+| S-05 | PVC accidentally deleted | Document the effect of deleting a CNPG-managed PVC under this StorageClass | Understand reclaim policy and data-loss consequences | **Do not perform against this cluster.** Reclaim policy is Delete. | DOCUMENTED — destructive test prohibited |
+| S-06 | Worker local disk loss | Restore a database instance after losing its node-local volume | Recovery from a surviving replica or backup is demonstrated | Requires a planned recoverable environment; local-path is not replicated storage. | NOT RUN |
+| S-07 | Backup creation | Configure a supported CNPG backup destination and take a backup | Backup completes and is discoverable outside the worker's local disk | Backup destination and credentials must be configured first. | NOT RUN |
+| S-08 | Backup restore | Restore into a separate Cluster/resource name and namespace where appropriate | Restored database opens and contains expected marker data | Never restore over the only working cluster. | NOT RUN |
+| S-09 | Point-in-time recovery (PITR) | Configure base backup plus WAL archive, then restore to a chosen time | Restored data matches the expected point in time | Requires tested backup/WAL retention and external destination. | NOT RUN |
+| S-10 | Backup destination unavailable | Temporarily make backup storage unreachable in a controlled test | Database remains available; backup failure is detected and alerted; retry/recovery is understood | Do not treat successful database replication as a backup. | NOT RUN |
+
+A standby is not a backup. Replication can copy accidental deletes, corrupt writes, or unwanted schema changes to the standbys. Independent backups and restore tests are required for recovery from logical mistakes and broader infrastructure loss.
+
+### 18.8 Operator, Kubernetes, network, and maintenance edge cases
+
+| ID | Scenario | Test activity | What to verify | Safety / notes | Status |
+|---|---|---|---|---|---|
+| O-01 | CNPG operator Pod restart | Restart the operator Pod in a controlled window | Existing PostgreSQL processes continue; operator returns and reconciles resources | Do not delete Cluster or PVC resources. | NOT RUN |
+| O-02 | Operator temporarily unavailable | Scale/stop operator only with a documented recovery procedure | Existing database behavior and delayed reconciliation are understood | Management/recovery actions may be delayed while operator is down. | NOT RUN |
+| O-03 | Operator restored | Restore operator and inspect Cluster status/events | Reconciliation resumes; cluster converges to desired state | Verify operator version and deployment source. | NOT RUN |
+| O-04 | K3s server/control-plane restart | Restart control-plane VM during a planned maintenance window | API availability interruption, existing DB process behavior, and recovery after API returns | Do not combine with worker or primary failure. | NOT RUN |
+| O-05 | Network interruption between instances | Use a controlled, reversible network fault in a disposable test | Replication disconnect, detection, reconnection, and recovery are observed | Do not improvise firewall rules on the only working cluster. | NOT RUN |
+| O-06 | DNS/service discovery | Resolve CNPG Services and connect through them | Stable service names work after primary changes | Record actual Service names and endpoints before testing. | NOT RUN |
+| O-07 | Rolling maintenance | Perform a supported CNPG/Kubernetes maintenance action one instance at a time | Service remains available within expected constraints; replicas recover between steps | Confirm healthy replicas and backup first. | NOT RUN |
+| O-08 | PodDisruptionBudget | Inspect PDB and attempt a controlled voluntary disruption | Eviction protection behaves as configured | PDB does not protect against involuntary node/power failure. | NOT RUN |
+| O-09 | Certificate/TLS behavior | Inspect configured client/server TLS and test a verified TLS connection | Encryption and certificate validation work as configured | TLS has not yet been configured/verified in this lab. | NOT RUN |
+| O-10 | Credentials rotation | Rotate application credentials using a supported procedure and reconnect clients | Old/new credential behavior and application reconnection are verified | Do not print or commit secret values. | NOT RUN |
+
+The Helm installation attempt previously encountered a ConfigMap ownership conflict. The CNPG operator is running, but the Helm release was not successfully installed/managed. Before an operator upgrade or lifecycle test, establish the actual installation ownership and management method. Do not delete or forcibly adopt the pre-existing monitoring ConfigMap.
+
+### 18.9 Synchronous replication comparison exercise
+
+The current cluster is asynchronous. A separate future exercise can configure CNPG synchronous replication and compare behavior.
+
+| ID | Comparison | Evidence to collect | Status |
+|---|---|---|---|
+| SY-01 | Confirm synchronous configuration | Inspect the applied Cluster configuration and PostgreSQL replication state | NOT RUN |
+| SY-02 | Normal write latency | Measure application write latency before and after enabling synchronous mode | NOT RUN |
+| SY-03 | One synchronous standby unavailable | Observe write availability and behavior according to configured synchronous policy | NOT RUN |
+| SY-04 | Primary failure | Compare promoted data and acknowledged marker transactions against the asynchronous baseline | NOT RUN |
+| SY-05 | Restore synchronous quorum | Restore standby availability and verify the configured synchronous state | NOT RUN |
+
+Synchronous replication can reduce the risk of losing acknowledged transactions, but it can also affect write availability and latency when the required synchronous standby is unavailable. The exact protection depends on the configured policy and failure scenario; do not assume it automatically guarantees zero data loss in every situation.
+
+### 18.10 HA measurements to capture
+
+For each applicable test, record these measurements:
+
+| Metric | How to measure |
+|---|---|
+| Failure detection time | Failure start timestamp to CNPG/Kubernetes detection or status change |
+| Promotion time | Failure start timestamp to confirmed new primary |
+| Recovery time | Failure start timestamp to application writes succeeding through the stable write endpoint |
+| Replica recovery time | Failure/restore start to standby reporting streaming and cluster returning to 3/3 Ready |
+| Data loss window | Compare uniquely identified committed markers before failure with rows present after promotion |
+| Replication lag | Capture WAL receive/replay positions and lag while generating writes |
+| Client impact | Connection errors, failed requests, retries, and time until successful reconnect |
+| Storage recovery | PVC state, volume identity, mount status, and whether original data is available |
+| Operator recovery | Operator Pod status and time until reconciliation returns to normal |
+
+Do not set arbitrary production-grade RTO/RPO claims from this lab. First measure repeatable results, then define realistic lab objectives. RPO concerns the amount of data that could be lost; RTO concerns how long service takes to recover.
+
+### 18.11 Overall acceptance criteria for this lab
+
+The lab can be described as having **basic PostgreSQL HA behavior demonstrated** only after the applicable core tests below have passed and their outputs have been saved:
+
+- [ ] Three instances healthy and distributed across three workers.
+- [x] Three separate PVCs Bound.
+- [x] Both standbys report streaming from the primary.
+- [ ] Test write succeeds through the stable primary/write endpoint.
+- [ ] Test row is visible on both standbys after replication.
+- [ ] Planned switchover completes and exactly one primary remains.
+- [ ] Application reconnects through the stable write endpoint after role change.
+- [ ] Controlled primary failure and automatic recovery behavior are documented.
+- [ ] Former primary safely rejoins as a standby.
+- [ ] Backup is stored outside the worker-local storage.
+- [ ] Restore into a separate target succeeds and contains expected data.
+- [ ] Limitations from async replication and local-path storage are explicitly recorded.
+
+The checked items above reflect only results already demonstrated in this lab. All unchecked items remain planned/not yet proven.
+
+### 18.12 Test result log template
+
+For every scenario, append a record using this format:
+
+```text
+Test ID:
+Date/time:
+Pre-test cluster state:
+Failure or action introduced:
+Exact command(s):
+Observed output:
+Primary before:
+Primary after:
+Standby/replication state:
+PVC/storage state:
+Application impact:
+Data marker result:
+Recovery duration:
+Result: PASS / FAIL / BLOCKED / NOT RUN
+Notes and follow-up:
+```
+
+**Recommended test order:** finish the simple write/read replication test first; verify stable CNPG Services and application connectivity; test a standby Pod restart; test planned switchover; test controlled primary failure; then test backup/restore. Leave worker/disk-loss, network partition, storage exhaustion, and other destructive scenarios until a separate recovery plan and safe test target exist.
