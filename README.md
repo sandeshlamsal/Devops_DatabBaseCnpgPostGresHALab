@@ -1222,3 +1222,32 @@ Interpretation:
 - Use both allocatable capacity and live usage when setting PostgreSQL resource requests and limits. These usage figures are a snapshot and can change.
 
 **Status:** Step 9.1 (allocatable capacity) PASS; Step 9.2 (current node usage) PASS. Next: plan PostgreSQL instance resource requests/limits and placement before creating the CNPG Cluster resource.
+
+
+### 14.3 Node taint and scheduling eligibility check
+
+Command (run on the Mac host):
+
+```bash
+multipass exec k3s-server -- sudo k3s kubectl describe nodes | grep -E 'Name:|Taints:'
+```
+
+Verified output:
+
+```text
+Name:               k3s-server
+Taints:             <none>
+Name:               k3s-worker1
+Taints:             <none>
+Name:               k3s-worker2
+Taints:             <none>
+Name:               k3s-worker3
+Taints:             <none>
+```
+
+Interpretation:
+- None of the four nodes currently has a taint that would repel ordinary Pods.
+- The control-plane node is also eligible for ordinary workload scheduling; it is not automatically reserved for system workloads.
+- For the PostgreSQL HA lab, we intend to place the three database instances on the three worker nodes. We will configure and verify placement explicitly rather than assume Kubernetes will spread them automatically.
+
+**Status:** Step 10 taint inspection PASS. All four nodes report no taints.
