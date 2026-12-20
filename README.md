@@ -2,7 +2,7 @@
 
 A hands-on learning lab to build, operate, break, and recover a highly available PostgreSQL cluster on Kubernetes using **K3s**, **CloudNativePG (CNPG)**, **Multipass**, and **Argo CD GitOps**.
 
-> **Status:** Kubernetes foundation complete (19 December 2026). All four K3s nodes are `Ready`. Storage validation is complete: the default StorageClass and provisioner are verified, the 1 GiB test PVC is Bound, and the marker file remained readable after deleting and manually recreating the standalone test Pod using the same PVC. All four storage test cases (ST-01 through ST-04) passed. CloudNativePG and PostgreSQL are not installed yet. This README distinguishes verified setup from planned architecture.
+> **Status:** Kubernetes foundation complete (19 December 2026). All four K3s nodes are `Ready`. Storage validation is complete: the default StorageClass and provisioner are verified, the 1 GiB test PVC is Bound, and the marker file remained readable after deleting and manually recreating the standalone test Pod using the same PVC. All four storage test cases (ST-01 through ST-04) passed. CloudNativePG operator 1.31.0 is running in `cnpg-system`; its Deployment rollout succeeded and CNPG CRDs are registered. The PostgreSQL database cluster has not yet been created. The Helm release installation attempt is blocked by an existing ConfigMap ownership conflict; the origin of the pre-existing operator resources has not yet been established. This README distinguishes verified setup from planned architecture.
 
 ## 1. Goals
 
@@ -802,7 +802,7 @@ For our target three-instance setup, we will declare three instances in the CNPG
 3. Apply a CNPG \`Cluster\` manifest in the \`postgres\` namespace.
 4. Verify the PostgreSQL Pods, PVCs, Services, primary role, and standby replication.
 
-**Current status:** This section documents the concepts and intended architecture. As of this README update, the operator installation and PostgreSQL cluster deployment are still pending; no installation success is claimed.
+**Current status:** The CNPG operator is now verified as running (image version 1.31.0), its Deployment rollout succeeded, and the CNPG Cluster CRD is registered. The PostgreSQL cluster deployment is still pending. The Helm release itself was not successfully installed because Helm detected a pre-existing ConfigMap without Helm ownership metadata.
 
 Official references:
 
@@ -814,7 +814,7 @@ Official references:
 
 ## 13. CloudNativePG installation preparation and manifest URL troubleshooting — 19 December 2026
 
-This section records the follow-up steps taken while preparing to install the CloudNativePG (CNPG) operator. **The operator installation has not yet been confirmed.** Do not mark the operator as installed until the Helm command completes and the Deployment, Pods, and CRDs are verified.
+This section records CNPG installation preparation, the Helm ownership conflict, and subsequent discovery that the operator was already running. The operator is now verified independently of the failed Helm release installation. The origin and installation method of the pre-existing resources remain undetermined.
 
 ### 13.1 Initial official manifest URL returned HTTP 404
 
@@ -916,7 +916,7 @@ cnpg/cloudnative-pg     0.29.0          1.30.0          CloudNativePG Operator H
 
 The selected chart is **0.30.0**, whose application version is **1.31.0**. The lab's K3s nodes run `v1.37.4+k3s1`; the earlier compatibility review recorded CNPG 1.31.x support for Kubernetes 1.37.
 
-### 13.6 Planned Helm installation command — not yet confirmed as run
+### 13.6 Helm installation attempt and existing-resource conflict
 
 The next command provided for the user is:
 
@@ -936,7 +936,7 @@ Command explanation:
 - `--create-namespace`: create `cnpg-system` if it does not exist.
 - `--version 0.30.0`: pin the chart version; its listed application version is CNPG 1.31.0.
 
-**Status at the time of this documentation update:** Helm v3.22.2 is verified; the CNPG Helm repository is added and updated; chart 0.30.0 / operator 1.31.0 is identified. The Helm installation command has been provided but the user has not yet reported running it. Therefore, the operator is still **not verified as installed**.
+**Historical status:** Helm v3.22.2 was verified; the CNPG chart repository was added and chart 0.30.0 / operator 1.31.0 was identified. The installation was later attempted and failed because an existing ConfigMap could not be imported into the Helm release. Subsequent inspection confirmed that a CNPG 1.31.0 operator was already running.
 
 ### 13.7 Verification steps after installation
 
@@ -966,7 +966,7 @@ multipass exec k3s-server -- sudo k3s kubectl api-resources --api-group=postgres
 
 Do not proceed to creating the PostgreSQL `Cluster` custom resource until the operator Deployment is available and the CRD/API resource is present.
 
-### 13.8 Current status summary
+### 13.8 Initial verification checklist (superseded by section 13.10)
 
 | Item | Status |
 |---|---|
@@ -980,7 +980,7 @@ Do not proceed to creating the PostgreSQL `Cluster` custom resource until the op
 | CNPG Cluster CRD/API resource available | Not yet checked |
 | PostgreSQL database cluster deployed | Not started |
 
-**Next action:** Run the Helm installation command in section 13.6, share its complete output, and then perform the verification steps in section 13.7.
+**Updated next action:** Do not retry Helm or alter the existing ConfigMap yet. The operator and CRDs are already available; the next phase is to confirm operator health and plan the PostgreSQL `Cluster` resource.
 
 
 ### 13.9 Helm could not reach the Kubernetes API — kubeconfig not selected
@@ -1011,6 +1011,156 @@ multipass exec k3s-server -- sudo env KUBECONFIG=/etc/rancher/k3s/k3s.yaml /usr/
   --version 0.30.0
 ```
 
-This is a proposed correction, not yet a verified result. The user has not reported running it. If it succeeds, verify the Helm release, operator Deployment/Pods, and CNPG CRDs as listed in section 13.7. If it fails, capture the full output before changing configuration.
+This corrected command was subsequently run. It reached Kubernetes but failed because the existing `cnpg-default-monitoring` ConfigMap lacked Helm ownership metadata. See section 13.10 for the observed conflict and the later discovery that the CNPG operator was already running.
 
 **Security note:** The K3s kubeconfig contains cluster credentials. Do not paste its contents into chat or commit it to GitHub.
+
+
+### 13.10 Existing CNPG operator discovered; Helm ownership conflict — 20 December 2026
+
+The Helm installation was retried with the K3s kubeconfig explicitly selected and with the repository configured for the same root user that runs Helm.
+
+Root-user repository registration:
+
+```bash
+multipass exec k3s-server -- sudo env KUBECONFIG=/etc/rancher/k3s/k3s.yaml /usr/local/bin/helm repo add cnpg https://cloudnative-pg.github.io/charts
+```
+
+Observed output:
+
+```text
+"cnpg" has been added to your repositories
+```
+
+The chart search, using root's Helm configuration, confirmed:
+
+```text
+NAME                    CHART VERSION   APP VERSION     DESCRIPTION
+cnpg/cloudnative-pg     0.30.0          1.31.0          CloudNativePG Operator Helm Chart
+cnpg/cloudnative-pg     0.29.2          1.30.2          CloudNativePG Operator Helm Chart
+```
+
+The Helm installation command was then run:
+
+```bash
+multipass exec k3s-server -- sudo env KUBECONFIG=/etc/rancher/k3s/k3s.yaml /usr/local/bin/helm upgrade --install cnpg cnpg/cloudnative-pg \\
+  --namespace cnpg-system \\
+  --create-namespace \\
+  --version 0.30.0
+```
+
+Observed error (key details):
+
+```text
+Release "cnpg" does not exist. Installing it now.
+Error: Unable to continue with install: ConfigMap "cnpg-default-monitoring" in namespace "cnpg-system" exists and cannot be imported into the current release: invalid ownership metadata
+```
+
+Helm reported that the existing ConfigMap was missing these ownership fields:
+
+- Label `app.kubernetes.io/managed-by=Helm`
+- Annotation `meta.helm.sh/release-name=cnpg`
+- Annotation `meta.helm.sh/release-namespace=cnpg-system`
+
+The ConfigMap was inspected without dumping its full contents:
+
+```bash
+multipass exec k3s-server -- sudo k3s kubectl get configmap cnpg-default-monitoring -n cnpg-system
+```
+
+Observed:
+
+```text
+NAME                      DATA   AGE
+cnpg-default-monitoring   1      24m
+```
+
+Its creation timestamp and labels were also checked:
+
+```text
+2026-12-20T04:54:10Z
+{"cnpg.io/reload":""}
+```
+
+The ConfigMap's creator has not been identified. It was deliberately not deleted or relabeled.
+
+#### 13.10.1 Existing operator workload found
+
+Inspection of Pods, Deployments, and Services in `cnpg-system` showed:
+
+```text
+NAME                                           READY   STATUS    RESTARTS   AGE
+pod/cnpg-controller-manager-7ddcbd45c5-54zn4   1/1     Running   0          28m
+
+NAME                                      READY   UP-TO-DATE   AVAILABLE   AGE
+deployment.apps/cnpg-controller-manager   1/1     1            1           28m
+
+NAME                           TYPE        CLUSTER-IP      EXTERNAL-IP   PORT(S)   AGE
+service/cnpg-webhook-service   ClusterIP   10.43.113.111   <none>        443/TCP   28m
+```
+
+The operator image was inspected:
+
+```bash
+multipass exec k3s-server -- sudo k3s kubectl get deployment cnpg-controller-manager -n cnpg-system -o jsonpath='{.spec.template.spec.containers[*].image}{"\\n"}'
+```
+
+Observed:
+
+```text
+ghcr.io/cloudnative-pg/cloudnative-pg:1.31.0
+```
+
+**Result:** The running operator image is CNPG 1.31.0, matching the application version associated with Helm chart 0.30.0. The presence of this Deployment predates the latest Helm attempt. Its original installation method/source has not yet been established; do not assume the failed Helm command created or manages it.
+
+#### 13.10.2 CNPG CRDs registered
+
+Command:
+
+```bash
+multipass exec k3s-server -- sudo k3s kubectl get crds | grep cnpg
+```
+
+The user confirmed that the output included these CRDs (the full output was longer):
+
+- `backups.postgresql.cnpg.io`
+- `clusterimagecatalogs.postgresql.cnpg.io`
+- `clusters.postgresql.cnpg.io`
+- `databaseroles.postgresql.cnpg.io`
+- `databases.postgresql.cnpg.io`
+- `failoverquorums.postgresql.cnpg.io`
+- `imagecatalogs.postgresql.cnpg.io`
+- `poolers.postgresql.cnpg.io`
+- `publications.postgresql.cnpg.io`
+- `scheduledbackups.postgresql.cnpg.io`
+- `subscriptions.postgresql.cnpg.io`
+
+The critical `clusters.postgresql.cnpg.io` CRD is present, so Kubernetes recognizes the CNPG Cluster custom resource type.
+
+#### 13.10.3 Operator rollout verification
+
+Command:
+
+```bash
+multipass exec k3s-server -- sudo k3s kubectl rollout status deployment/cnpg-controller-manager -n cnpg-system
+```
+
+User-confirmed result: **Rolled out** (successful rollout).
+
+**Verified CNPG operator state:**
+
+| Check | Result |
+|---|---|
+| Operator namespace | `cnpg-system` exists and contains the operator workload |
+| Operator image | CNPG 1.31.0 |
+| Controller Pod | 1/1 Running |
+| Controller Deployment | 1/1 Available |
+| Webhook Service | Present |
+| CNPG Cluster CRD | Present |
+| Operator rollout | Successful |
+| Helm release `cnpg` | Not successfully installed; blocked by ConfigMap ownership conflict |
+| PostgreSQL Cluster | Not created yet |
+
+**Important operational decision:** Do not force Helm ownership metadata onto `cnpg-default-monitoring`, delete the ConfigMap, or reinstall the operator until its origin and current ownership are understood. The operator is already running and the CRDs are registered, so proceed with read-only checks and the PostgreSQL cluster preparation without disturbing the existing operator installation.
+
+**Next phase:** Inspect the operator's installation metadata and current configuration as needed, then create a three-instance CNPG `Cluster` resource in the existing `postgres` namespace. Validate storage capacity and scheduling before applying it. PostgreSQL deployment and HA/failover tests remain pending.
