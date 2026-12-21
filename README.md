@@ -2,7 +2,7 @@
 
 A hands-on learning lab to build, operate, break, and recover a highly available PostgreSQL cluster on Kubernetes using **K3s**, **CloudNativePG (CNPG)**, **Multipass**, and **Argo CD GitOps**.
 
-> **Current status (20 December 2026):** The four-node K3s foundation and storage validation are complete. CNPG operator 1.31.0 is running in `cnpg-system`; its CRDs are registered. The three-instance PostgreSQL Cluster `postgres-ha` is healthy (3/3 Ready), with three 5 GiB PVCs Bound. HA-01 (write replication to both standbys), HA-02 (standby Pod recreation), and HA-03 (primary Pod deletion/automatic failover controlled retry) have passed, with the first HA-03 attempt retained as an unexplained-instability investigation. HA-05 controlled switchover core validation has passed: primary changed to `postgres-ha-1`, both standbys resumed asynchronous streaming, a new write (ID 134) was read from both standbys, and all three instances reported OK. CNPG read/write Service and application reconnection checks remain pending. Replication is asynchronous. Backup/restore and DR validation remain pending; continuous backup is not configured. The Helm release installation attempt remains blocked by an existing ConfigMap ownership conflict, so the running operator is not confirmed as Helm-managed. Lab-verified behavior is distinguished from production design and planned tests.
+> **Current status (20 December 2026):** The four-node K3s foundation and storage validation are complete. CNPG operator 1.31.0 is running in `cnpg-system`; its CRDs are registered. The three-instance PostgreSQL Cluster `postgres-ha` is healthy (3/3 Ready), with three 5 GiB PVCs Bound. HA-01 (write replication to both standbys), HA-02 (standby Pod recreation), and HA-03 (primary Pod deletion/automatic failover controlled retry) have passed, with the first HA-03 attempt retained as an unexplained-instability investigation. HA-05 controlled switchover core validation has passed: primary changed to `postgres-ha-1`, both standbys resumed asynchronous streaming, a new write (ID 134) was read from both standbys, and all three instances reported OK. HA-09 has verified the `postgres-ha-rw` Service configuration and endpoint, and a client connected through its DNS name using the mounted Kubernetes Secret; the session reached the primary over TLS 1.3. An application write attempt was blocked by database table/sequence privileges, so write-through-Service validation is not complete and SQL permission troubleshooting is intentionally out of scope. The next infrastructure check is a controlled switchover followed by RW endpoint and client reconnection verification. Replication is asynchronous. Backup/restore and DR validation remain pending; continuous backup is not configured. The Helm release installation attempt remains blocked by an existing ConfigMap ownership conflict, so the running operator is not confirmed as Helm-managed. Lab-verified behavior is distinguished from production design and planned tests.
 
 ## 1. Goals
 
@@ -162,11 +162,11 @@ We will implement one phase at a time and record the exact commands, configurati
 
 ### Phase 5 — Connect and test an application
 
-- [ ] Deploy a simple sample application or PostgreSQL client Pod.
-- [ ] Connect writes through the CloudNativePG read/write service (`-rw`).
+- [x] Create a temporary PostgreSQL client Pod and mount the existing application Secret read-only.
+- [x] Connect as database user `app` through `postgres-ha-rw.postgres.svc.cluster.local`; verify the server is the primary and TLS 1.3 is active.
+- [ ] Complete an application write/read test through `-rw`; the current attempt reached PostgreSQL but was denied by table/sequence privileges. Database authorization troubleshooting is not part of the infrastructure lab scope.
 - [ ] Connect read-only queries through the read-only service (`-ro`).
-- [ ] Insert and query sample records.
-- [ ] Verify data is replicated to standby instances.
+- [ ] Verify an application test write is replicated to standby instances.
 
 ### Phase 6 — High availability and failover exercises
 
@@ -174,7 +174,8 @@ We will implement one phase at a time and record the exact commands, configurati
 - [x] Delete a standby Pod and verify its recreation/recovery (HA-02).
 - [x] Delete the primary Pod and verify automatic promotion, replacement, and replicated post-failover write (HA-03 controlled retry; first attempt had unexplained instability).
 - [x] Complete HA-05 controlled switchover core checks: both standbys streaming, new-primary write, read-back from both standbys, and final 3/3 instance status.
-- [ ] Verify the `-rw` service and application reconnection during role changes.
+- [x] Verify the `-rw` Service selector, ClusterIP, port, current endpoint, and successful TLS client connection to the primary.
+- [ ] Verify the `-rw` endpoint follows a controlled primary switchover and assess client reconnection.
 - [ ] Stop a worker VM and observe Kubernetes scheduling, database health, and node-local storage behavior.
 - [ ] Restore the worker and verify replica/storage recovery.
 - [ ] Measure recovery time and assess data-loss exposure.
@@ -277,7 +278,7 @@ The Mac must be powered on, awake, and connected to Tailscale. We will not expos
 
 ---
 
-**Current next step:** Verify that the CNPG read/write Service (`postgres-ha-rw`) points to the new primary, then test client connectivity/reconnection as the separate HA-09 application-connectivity exercise.
+**Current next step:** Perform a controlled CNPG switchover, then verify that `postgres-ha-rw` updates to the new primary and test client reconnection through the unchanged Service DNS name.
 
 
 ## 10. Current build progress and verified configuration (19 December 2026)
@@ -2653,7 +2654,7 @@ The following tests remain planned. Execute one controlled scenario at a time, c
 | HA-06 | Worker node loss | Impacted instance is detected; surviving database service and storage/recovery behavior are measured | PENDING |
 | HA-07 | Network interruption between instances | Replication interruption/lag is detected; replication resumes after connectivity returns | PENDING |
 | HA-08 | CNPG operator interruption | Existing database processes' behavior and reconciliation after operator recovery are verified | PENDING |
-| HA-09 | Application connection through the supported database Service | Client connectivity and behavior across primary change are verified | PENDING |
+| HA-09 | Application connection through the supported database Service | RW Service selector/ClusterIP/port/current endpoint verified; client connected through Service DNS to the primary over TLS 1.3. Write attempt reached PostgreSQL but failed authorization on the test table/sequence. Controlled-switchover endpoint-following and client reconnection remain pending. | **PARTIALLY VERIFIED** |
 | HA-10 | Replication lag / resource pressure | Lag, alerts/observability, service impact, and recovery are measured | PENDING |
 | HA-11 | Kubernetes control-plane interruption/recovery | Management-plane outage is distinguished from database process availability | PENDING; coordinate with DR plan |
 | HA-12 | Full database-cluster outage/recovery | No-primary/all-instance outage is classified and recovery path is proven | PENDING; backup/DR prerequisite |
@@ -3174,12 +3175,15 @@ After a primary role change, CNPG should update the RW Service backend to the ne
 
 ### 23.3 Lab implementation versus production design
 
-**Lab implementation — configured, endpoint verification pending**
+**Lab implementation — partially verified**
 - CNPG Cluster `postgres-ha` is running with three PostgreSQL instances.
-- The current primary is `postgres-ha-1`; the other two instances are asynchronous standbys.
-- The expected CNPG RW Service name is `postgres-ha-rw`.
-- The Service's actual endpoint mapping, port, and client connectivity have not yet been captured as verified evidence in this test log.
-- No application-client reconnect test has yet passed.
+- At the time of the HA-09 inspection, the primary was `postgres-ha-1` on `k3s-worker1`, Pod IP `10.42.1.6`; the other two instances were asynchronous standbys.
+- The `postgres-ha-rw` Service was verified as `ClusterIP` `10.43.141.26`, port `5432`, with selector `cnpg.io/cluster=postgres-ha,cnpg.io/instanceRole=primary`.
+- Its observed backend was `10.42.1.6:5432`, matching the then-current primary Pod IP.
+- A temporary `pg-client` Pod mounted Secret `app-db-secret` read-only at `/etc/db-secret` and connected to `postgres-ha-rw.postgres.svc.cluster.local:5432` as `app` to database `app`.
+- The session reported TLS 1.3 and SQL inspection returned server IP `10.42.1.6`, port `5432`, and `pg_is_in_recovery() = false`, confirming that the client reached the writable primary.
+- A test `INSERT` was rejected because `app` lacked privileges on `public.ha_test` and its sequence. SQL permission troubleshooting is intentionally out of scope; this is an application/database authorization prerequisite, not a Kubernetes Service failure.
+- A controlled-switchover endpoint update and client reconnection test have not yet been run.
 
 **Production design — recommendation, not implemented here**
 - Applications use the CNPG RW Service DNS name (or a deliberately designed connection-pooling layer) rather than Pod IP addresses.
@@ -3194,11 +3198,11 @@ The following checks are deliberately separate. A successful endpoint inspection
 
 | Check | What it establishes | Status |
 |---|---|---|
-| Inspect `postgres-ha-rw` Endpoints | Shows the current backend Pod IP selected for the RW Service. Compare it with the current primary Pod IP. | **NEXT — not yet run** |
-| Inspect the RW Service object | Confirms Service type, ClusterIP, port, target port, and selector. | **PENDING** |
-| Connect a PostgreSQL client through Service DNS | Confirms a client can reach PostgreSQL through the stable Service identity. | **PENDING** |
-| Execute a test write through the RW Service and read it back | Confirms the RW Service reaches a writable primary for this test. | **PENDING** |
-| Change primary role and inspect the RW backend again | Confirms the Service backend follows the new primary. | **PENDING** |
+| Inspect `postgres-ha-rw` Endpoints | Shows the current backend Pod IP selected for the RW Service. Compare it with the current primary Pod IP. | **PASS — current snapshot** |
+| Inspect the RW Service object | Confirms Service type, ClusterIP, port, and selector. | **PASS** |
+| Connect a PostgreSQL client through Service DNS | Confirms a client can reach PostgreSQL through the stable Service identity. | **PASS — TLS 1.3; reached primary** |
+| Execute a test write through the RW Service and read it back | Confirms the RW Service reaches a writable primary for this test. | **BLOCKED — database authorization** |
+| Change primary role and inspect the RW backend again | Confirms the Service backend follows the new primary. | **PENDING — next infrastructure test** |
 | Test client reconnect after a role change | Evaluates application/client recovery; requires a client process with explicit retry behavior. | **PENDING** |
 
 **First endpoint-inspection command (run from the Mac host):**
@@ -3210,3 +3214,172 @@ multipass exec k3s-server -- sudo k3s kubectl get endpoints postgres-ha-rw -n po
 Compare the returned endpoint address with the current primary Pod IP. At the time this section was added, the expected primary Pod IP from the latest HA-05 observation is `10.42.1.6`; this is an expectation to check, not a newly verified endpoint result.
 
 **Safety and interpretation:** this inspection is read-only. Do not change or delete the Service, EndpointSlices, Pods, or PVCs as part of this check. The cluster currently uses asynchronous replication, so this test plan does not establish zero RPO or zero data loss.
+
+
+### 23.5 HA-09 execution log — RW Service and client connectivity (20 December 2026)
+
+This section records the actual commands and observations from the HA-09 session. Successful PostgreSQL connectivity is not the same as a successful application write or a verified reconnect after failover.
+
+#### A. RW Service and backend inspection — PASS
+
+~~~bash
+multipass exec k3s-server -- sudo k3s kubectl get endpoints postgres-ha-rw -n postgres -o wide
+~~~
+
+Observed:
+
+~~~text
+NAME             ENDPOINTS        AGE
+postgres-ha-rw   10.42.1.6:5432   7h31m
+~~~
+
+Kubernetes warned that the legacy \`v1 Endpoints\` API is deprecated in Kubernetes 1.33 and later and recommends \`discovery.k8s.io/v1 EndpointSlice\`. The command still returned the endpoint successfully; prefer EndpointSlice inspection for future checks.
+
+~~~bash
+multipass exec k3s-server -- sudo k3s kubectl get svc postgres-ha-rw -n postgres -o wide
+~~~
+
+Observed:
+
+~~~text
+NAME             TYPE        CLUSTER-IP     EXTERNAL-IP   PORT(S)    AGE     SELECTOR
+postgres-ha-rw   ClusterIP   10.43.141.26   <none>        5432/TCP   7h32m   cnpg.io/cluster=postgres-ha,cnpg.io/instanceRole=primary
+~~~
+
+**Interpretation:** the Service is internal to Kubernetes (\`ClusterIP\`), exposes TCP port \`5432\`, and selects the CNPG primary role. Its observed backend \`10.42.1.6:5432\` matched the then-current primary Pod IP for \`postgres-ha-1\` on \`k3s-worker1\`.
+
+#### B. Temporary client Pod and Secret mount — PASS
+
+A temporary Pod named \`pg-client\` was created in namespace \`postgres\` using image \`postgres:17\`. The existing Kubernetes Secret \`app-db-secret\` was mounted read-only at \`/etc/db-secret\`.
+
+The first client used \`sleep 3600\` and exited normally after one hour (exit code 0). A subsequent creation attempt placed \`--overrides\` after the \`--\` separator, causing that string to be passed to the container; the Pod exited with code 1. The command was corrected by placing \`--overrides\` before \`--command\`, and the final client used \`sleep infinity\`.
+
+Final client status:
+
+~~~text
+NAME        READY   STATUS    RESTARTS   AGE
+pg-client   1/1     Running   0          20s
+~~~
+
+Secret mount inspection:
+
+~~~bash
+multipass exec k3s-server -- sudo k3s kubectl exec pg-client -n postgres -- sh -c 'ls -l /etc/db-secret'
+~~~
+
+The mounted filenames \`password\` and \`username\` were present. Their values were not printed in this verification.
+
+#### C. Connection through the RW Service DNS — PASS
+
+From inside the \`pg-client\` Pod, the connection used the mounted Secret files and stable in-cluster Service DNS:
+
+~~~bash
+PGPASSWORD="$(cat /etc/db-secret/password)" psql \\
+  -h postgres-ha-rw.postgres.svc.cluster.local \\
+  -p 5432 \\
+  -U "$(cat /etc/db-secret/username)" \\
+  -d app
+~~~
+
+Observed connection:
+
+~~~text
+psql (17.12 (Debian 17.12-1.pgdg13+1), server 19.0 (Debian 19.0-2.pgdg13+1))
+WARNING: psql major version 17, server major version 19.
+         Some psql features might not work.
+SSL connection (protocol: TLSv1.3, cipher: TLS_AES_256_GCM_SHA384, compression: off, ALPN: postgresql)
+Type "help" for help.
+
+app=>
+~~~
+
+The client/server major-version warning is expected because the temporary client is PostgreSQL 17 while the server is PostgreSQL 19. It did not prevent this connection. TLS 1.3 was negotiated.
+
+The responding server was identified with a read-only query:
+
+~~~sql
+SELECT
+    inet_server_addr() AS server_ip,
+    inet_server_port() AS server_port,
+    pg_is_in_recovery() AS is_standby,
+    current_database() AS database_name,
+    current_user;
+~~~
+
+Observed:
+
+~~~text
+ server_ip | server_port | is_standby | database_name | current_user
+-----------+-------------+------------+---------------+--------------
+ 10.42.1.6 |        5432 | f          | app           | app
+(1 row)
+~~~
+
+**Interpretation:** the client used the RW Service DNS name and reached server IP \`10.42.1.6\`; \`is_standby = false\` confirms the responding instance was not in recovery and was the primary at the time of the query. This verifies in-cluster name resolution, Service routing, database authentication, and TLS connectivity to the primary.
+
+#### D. Application write authorization — BLOCKED, not an infrastructure failure
+
+A test insert through the same RW Service connection was attempted:
+
+~~~sql
+INSERT INTO ha_test (message)
+VALUES ('HA-09 RW Service connectivity write test')
+RETURNING id, message;
+~~~
+
+PostgreSQL returned:
+
+~~~text
+ERROR:  permission denied for table ha_test
+~~~
+
+The table was owned by \`postgres\` and had no explicit privileges granted to \`app\`. An administrator granted:
+
+~~~sql
+GRANT SELECT, INSERT ON TABLE public.ha_test TO app;
+~~~
+
+The next insert attempt reached PostgreSQL but returned:
+
+~~~text
+ERROR:  permission denied for sequence ha_test_id_seq
+~~~
+
+The table grant alone did not provide the sequence privilege required by the generated ID. The user chose to stop SQL permission troubleshooting and keep the lab focused on Kubernetes/CNPG infrastructure. No sequence grant was made and no successful application insert was recorded.
+
+**Classification:**
+- RW Service connectivity: **PASS**.
+- Authentication and TLS: **PASS**.
+- Correct primary reached: **PASS**.
+- Application write authorization: **BLOCKED by PostgreSQL object privileges**.
+- Successful write/read-back through the application role: **NOT VERIFIED**.
+- This permission error is not a Kubernetes Service, DNS, CNPG routing, or network failure.
+
+The table grant is a database-level change made during this test. No ownership transfer or superuser grant was performed.
+
+#### E. Credential-handling note
+
+During troubleshooting, a command displayed the Base64-encoded data fields of Kubernetes Secret \`app-db-secret\`. Base64 is reversible and must not be treated as encryption. The credential value is intentionally not reproduced here. Rotate the application database password and update the Kubernetes Secret before treating this credential as suitable for any shared or production-like environment. Never commit Secret values or paste them into logs/documentation.
+
+#### F. HA-09 result and remaining infrastructure validation
+
+**Result: PARTIALLY VERIFIED.**
+
+Verified:
+1. The CNPG RW Service exists as an internal ClusterIP Service.
+2. The Service selects the primary-role instance and exposes port 5432.
+3. Its observed backend matched the current primary Pod IP.
+4. A temporary in-cluster client mounted the Kubernetes Secret read-only.
+5. The client connected using the stable RW Service DNS name.
+6. TLS 1.3 was negotiated and a read-only identity query confirmed the connection reached the writable primary.
+
+Not yet verified:
+1. A successful application-role write and read-back through the RW Service (blocked by table/sequence authorization).
+2. The RW Service endpoint changing to the newly promoted primary after a controlled switchover.
+3. Client behavior when an existing database session is interrupted by a primary role change.
+4. Application or connection-pool retry/reconnect behavior after that role change.
+5. Read-only Service (\`-ro\`) connectivity.
+
+**Next infrastructure test:** perform a controlled CNPG switchover using the established safe procedure. Before and after the role change, inspect the primary Pod and the RW Service's EndpointSlice (prefer EndpointSlice over the deprecated Endpoints API), compare the selected backend with the new primary, and reconnect the temporary client using the same unchanged Service DNS name. Do not perform a forced promotion or delete PVCs. Record connection interruption and recovery; do not claim automatic recovery of an already-open TCP session.
+
+**Production design comparison — not implemented:** a production application would use the stable CNPG RW Service or an explicitly designed pooler endpoint, hold credentials in a managed secret store, apply least-privilege database grants through controlled database migrations, and implement bounded reconnect/retry behavior with transaction-safety handling. Production-grade storage, independent failure domains, monitoring, backup/PITR, and DR remain separate workstreams.
