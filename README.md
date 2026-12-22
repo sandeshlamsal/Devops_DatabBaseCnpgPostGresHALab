@@ -3761,3 +3761,14 @@ The detailed plan records the verified December 22, 2026 baseline, Mac capacity 
 - [VMware Fusion K3s three-server embedded-etcd HA plan](docs/vmware-k3s-three-server-etcd-ha-plan.md)
 
 Keep this actual K3s embedded-etcd plan separate from the standalone three-process etcd logical-quorum exercise in Section 25. The standalone exercise is not the K3s datastore and must never be connected to the cluster.
+
+
+## 28. PostgreSQL backups: S3 object storage and local Mac option
+
+The current CNPG backup inventory found no existing `Backup` or `ScheduledBackup` resources and no backup configuration on `postgres-ha`. The three 5 GiB `local-path` PVCs are node-local database storage, not an independent backup destination. PostgreSQL streaming replication is not a substitute for base backups, WAL archives, and a tested restore.
+
+The design evaluates Amazon S3 and a local S3-compatible object store on the Mac. A local object store is useful for learning the S3 API, buckets, credentials, Barman backup/WAL upload, and restore workflows, but it shares the Mac's physical failure domain with the VMs and is not independent DR.
+
+**Important version note:** the installed CNPG operator is 1.31.0. CNPG 1.31 is the last minor release with the built-in native `barmanObjectStore` integration; that native integration is removed starting in 1.32. The forward-looking implementation should use a Barman Cloud CNPG-I Plugin release compatible with the installed operator. MinIO Community Edition also has a significant lifecycle caveat: its original repository was archived in April 2026 and legacy Community Edition binaries are no longer maintained. Treat MinIO as an option requiring an explicit distribution/version decision, not as a default production recommendation.
+
+See [PostgreSQL S3 object storage and local MinIO design](docs/postgres-s3-object-storage-minio-design.md) for the rationale, architecture, network/security requirements, MinIO lifecycle caveat, implementation checklist, lab-versus-production comparison, and official references. This design is documented only; no object store, plugin, bucket, backup, or restore has yet been deployed or verified.
