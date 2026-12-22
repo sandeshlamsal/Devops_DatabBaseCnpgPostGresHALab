@@ -3574,3 +3574,12 @@ For every stage, record the exact environment, commands, timestamps, observed ou
 
 **Next action:** complete Phase 0 inventory and capacity assessment. No Phase 1 changes should be made until the current operator installation method, resource headroom, and backup/recovery position are understood.
 
+
+
+## 25. Standalone etcd logical quorum learning lab (planned)
+
+We selected a lightweight, isolated three-member etcd experiment on the existing k3s-server VM. It uses three independent etcd processes, ports, and data directories on loopback. This demonstrates Raft quorum and member-failure behavior without changing the K3s SQLite datastore or the CNPG/PostgreSQL cluster.
+
+**Important:** this is a logical quorum exercise, not physical HA. All three processes share one VM and one Mac host. The current K3s cluster remains SQLite-backed; the standalone etcd cluster is not connected to Kubernetes.
+
+See [Standalone etcd quorum learning lab](docs/etcd-quorum-logical-lab.md) for the topology, resource approach, quorum tables, healthy/one-member-down/two-members-down/recovery scenarios, safety boundaries, and completion tracker. The design is approved but not yet deployed or tested.
