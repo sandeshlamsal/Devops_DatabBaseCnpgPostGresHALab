@@ -3748,3 +3748,16 @@ For a production Kubernetes control plane using embedded etcd, a common small HA
 Three etcd processes on one VM are only a learning simulation. Three server VMs on one Mac would still share a physical failure domain. The production architecture is a design target, not a capability currently implemented in this lab.
 
 **References:** [Raft consensus paper](https://raft.github.io/raft.pdf) · [etcd documentation](https://etcd.io/docs/) · [K3s high availability with embedded etcd](https://docs.k3s.io/datastore/ha-embedded)
+
+
+## 27. VMware Fusion: three-server K3s embedded-etcd HA plan (planned)
+
+The current VMware lab has one SQLite-backed K3s server and three worker nodes. The next control-plane evolution is to use three K3s server VMs with K3s-managed embedded etcd (three voters, quorum two), while preserving the existing three CNPG/PostgreSQL worker VMs.
+
+**This is a plan only.** No new server VMs have been created and the SQLite datastore has not been converted. The six VMs will still run on one physical Intel MacBook Pro, so this is a control-plane HA learning exercise and not physical-host HA.
+
+The detailed plan records the verified December 22, 2026 baseline, Mac capacity assessment, proposed VM sizing, backup and recovery prerequisites, phased SQLite-to-etcd migration, stable API endpoint requirements, network/security considerations, failure tests, risks, and production comparison:
+
+- [VMware Fusion K3s three-server embedded-etcd HA plan](docs/vmware-k3s-three-server-etcd-ha-plan.md)
+
+Keep this actual K3s embedded-etcd plan separate from the standalone three-process etcd logical-quorum exercise in Section 25. The standalone exercise is not the K3s datastore and must never be connected to the cluster.
