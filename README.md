@@ -1,8 +1,16 @@
 # PostgreSQL High Availability Lab on Kubernetes (K3s + CloudNativePG)
 
-A hands-on learning lab to build, operate, break, and recover a highly available PostgreSQL cluster on Kubernetes using **K3s**, **CloudNativePG (CNPG)**, **Multipass**, and **Argo CD GitOps**.
+A hands-on learning lab to build, operate, break, and recover a highly available PostgreSQL cluster on Kubernetes using **K3s**, **CloudNativePG (CNPG)**, **VMware Fusion** (current platform), **Multipass** (initial platform), and **Argo CD GitOps**.
 
 > **Current status (20 December 2026):** The four-node K3s foundation and storage validation are complete. CNPG operator 1.31.0 is running in `cnpg-system`; its CRDs are registered. The three-instance PostgreSQL Cluster `postgres-ha` is healthy (3/3 Ready), with three 5 GiB PVCs Bound. HA-01 (write replication to both standbys), HA-02 (standby Pod recreation), and HA-03 (primary Pod deletion/automatic failover controlled retry) have passed, with the first HA-03 attempt retained as an unexplained-instability investigation. HA-05 controlled switchover core validation has passed: primary changed to `postgres-ha-1`, both standbys resumed asynchronous streaming, a new write (ID 134) was read from both standbys, and all three instances reported OK. HA-09 has verified the `postgres-ha-rw` Service configuration and endpoint, and a client connected through its DNS name using the mounted Kubernetes Secret; the session reached the primary over TLS 1.3. An application write attempt was blocked by database table/sequence privileges, so write-through-Service validation is not complete and SQL permission troubleshooting is intentionally out of scope. The next infrastructure check is a controlled switchover followed by RW endpoint and client reconnection verification. Replication is asynchronous. Backup/restore and DR validation remain pending; continuous backup is not configured. The Helm release installation attempt remains blocked by an existing ConfigMap ownership conflict, so the running operator is not confirmed as Helm-managed. Lab-verified behavior is distinguished from production design and planned tests.
+
+## Lab platform evolution: Multipass to VMware Fusion
+
+This project **started on Multipass** to quickly create the initial Ubuntu VMs and build the first four-node K3s cluster. As the lab evolved toward more production-like infrastructure exercises, it **moved to VMware Fusion**. VMware Fusion provides more explicit per-VM hardware and networking configuration, including control over each VM's vCPU, memory, virtual disk, and network settings. This makes it easier to practice infrastructure sizing, node-level failure scenarios, and repeatable VM configuration.
+
+**Current platform:** VMware Fusion on the Intel MacBook Pro. The active lab uses four Ubuntu VMs: one K3s server/control-plane VM and three worker VMs. The current VMware VM inventory, addresses, sizing, and verified HA test results are recorded in [`docs/vmware-k3s-ha-test-log.md`](docs/vmware-k3s-ha-test-log.md). The standalone etcd quorum exercise is also designed for the current VMware environment in [`docs/etcd-quorum-logical-lab.md`](docs/etcd-quorum-logical-lab.md).
+
+**Historical record:** Multipass commands, VM addresses, resource allocations, and test outputs elsewhere in this README document the original build. They are retained as project history and must not be mistaken for the current VMware Fusion configuration. The move to VMware Fusion improves VM-level control, but all VMs still run on one physical Mac; this remains a learning lab, not production-grade physical HA.
 
 ## 1. Goals
 
@@ -23,7 +31,8 @@ We will practice:
 
 | Component | Purpose |
 |---|---|
-| macOS + Multipass | Local VM host for the Kubernetes lab |
+| macOS + VMware Fusion | Current VM platform; explicit per-VM CPU, memory, disk, and network settings |
+| Multipass | Initial VM platform used for the first K3s build; historical configuration and commands retained |
 | Ubuntu VMs | K3s server and worker nodes |
 | K3s | Lightweight Kubernetes distribution |
 | CloudNativePG | PostgreSQL Kubernetes operator |
@@ -48,9 +57,9 @@ Useful official references:
 - [K3s documentation](https://docs.k3s.io/)
 - [Argo CD documentation](https://argo-cd.readthedocs.io/)
 
-## 3. Target lab architecture
+## 3. Initial lab architecture (Multipass — historical)
 
-We will use four Multipass VMs on the Intel MacBook Pro. The following host specifications were checked on **19 December 2026**:
+The project originally used four Multipass VMs on the Intel MacBook Pro. This section records the initial design and host specifications from **19 December 2026**; it is not the current VMware Fusion VM inventory. The following host specifications were checked on **19 December 2026**:
 
 | Mac host resource | Verified value |
 |---|---:|
