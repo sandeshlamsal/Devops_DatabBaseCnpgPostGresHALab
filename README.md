@@ -3583,3 +3583,159 @@ We selected a lightweight, isolated three-member etcd experiment on the existing
 **Important:** this is a logical quorum exercise, not physical HA. All three processes share one VM and one Mac host. The current K3s cluster remains SQLite-backed; the standalone etcd cluster is not connected to Kubernetes.
 
 See [Standalone etcd quorum learning lab](docs/etcd-quorum-logical-lab.md) for the topology, resource approach, quorum tables, healthy/one-member-down/two-members-down/recovery scenarios, safety boundaries, and completion tracker. The design is approved but not yet deployed or tested.
+
+
+## 26. Raft, etcd, and quorum — concepts with practical examples
+
+This section explains the consensus concepts behind the standalone etcd learning lab in Section 25. The examples are educational; they do not mean that etcd has been installed or connected to the current K3s cluster.
+
+### 26.1 What is etcd?
+
+**etcd** is a distributed, consistent key-value store. Kubernetes uses its datastore to persist important cluster state, such as API objects and configuration. When a Kubernetes cluster uses etcd, the API server reads and writes cluster state through it.
+
+Think of it as the Kubernetes control plane's trusted record book: a change should be accepted only when the datastore's consensus rules say it is committed.
+
+Our current VMware K3s installation was inspected and found to use a SQLite database at `/var/lib/rancher/k3s/server/db/state.db`; an embedded-etcd data directory was not present in that inspection. The standalone etcd lab planned in Section 25 is separate and will not replace or modify that SQLite datastore.
+
+### 26.2 What is Raft?
+
+**Raft** is a consensus algorithm. It allows a group of members to agree on an ordered log of changes, even when a member or network connection fails.
+
+A Raft cluster has:
+- **Voters:** members that participate in consensus and count toward quorum.
+- **Leader:** one elected voter that coordinates log replication. The leader is also a voting member; it is not an extra member.
+- **Followers:** the other members, which receive and replicate the leader's log entries.
+- **Log:** the ordered record of proposed changes.
+
+For a normal write, a client sends a request to the cluster. The leader appends the proposed change to its log and replicates it to followers. Once the entry is replicated to a majority, Raft can commit it (subject to Raft's term and log rules). The cluster then applies the committed change consistently.
+
+A majority matters because two different majorities in the same fixed membership must overlap in at least one member. That overlap helps prevent two isolated groups from independently committing conflicting histories.
+
+### 26.3 What is quorum?
+
+**Quorum means the minimum majority of voting members required for the cluster to make progress and commit changes.**
+
+Formula:
+
+```text
+quorum = floor(number_of_voting_members / 2) + 1
+```
+
+| Voting members | Quorum required | Members that may be unavailable while retaining quorum |
+|---:|---:|---:|
+| 1 | 1 | 0 |
+| 2 | 2 | 0 |
+| 3 | 2 | 1 |
+| 4 | 3 | 1 |
+| 5 | 3 | 2 |
+| 6 | 4 | 2 |
+| 7 | 4 | 3 |
+
+An odd number is commonly chosen because adding an even-numbered voter often does not increase the number of failures the cluster can tolerate. For example, both three and four voters require a majority of two and three respectively, and each can tolerate only one unavailable voter.
+
+### 26.4 Three-voter example: one Raft cluster
+
+Our planned learning topology has three etcd processes. They are three members of **one cluster**, not three separate clusters:
+
+```text
+                 One Raft / etcd cluster
+                 Quorum = 2 of 3
+                         |
+                  +--------------+
+                  |   etcd-1     |
+                  |   LEADER     |
+                  |   voter 1    |
+                  +--------------+
+                    /          \\
+                   /            \\
+          +--------------+  +--------------+
+          |   etcd-2     |  |   etcd-3     |
+          |   FOLLOWER   |  |   FOLLOWER   |
+          |   voter 2    |  |   voter 3    |
+          +--------------+  +--------------+
+```
+
+The leader is included in the three voters. It is not “one leader plus three followers.” The cluster has three voters total, so two members form a majority.
+
+**Healthy example**
+1. etcd-1 is leader; etcd-2 and etcd-3 are followers.
+2. A client sends a write to the cluster.
+3. The leader replicates the log entry.
+4. The entry reaches a majority of two members.
+5. The entry can be committed and applied.
+
+**One member fails**
+- If etcd-3 stops, etcd-1 and etcd-2 remain.
+- Two of the three voters are available, so quorum remains.
+- The cluster can continue to make progress, assuming the remaining members can communicate and the leader is available or a new leader can be elected.
+- When etcd-3 returns with its original data directory, it can catch up with the cluster.
+
+**The leader fails**
+- If etcd-1 stops, etcd-2 and etcd-3 remain.
+- The two remaining voters still form a quorum.
+- They can elect a new leader and continue after election.
+- Clients may see a short interruption while the election takes place; quorum does not mean zero downtime.
+
+**Two members fail**
+- If etcd-2 and etcd-3 stop, only etcd-1 remains.
+- One of three is not a majority.
+- The remaining process cannot commit new cluster changes by itself.
+- Restore a member and regain a majority; do not delete member data or force-reinitialize the cluster as a shortcut.
+
+### 26.5 Why not use two voters?
+
+With two voters, quorum is two. Both must be available to make progress. If either voter fails or communication between them is lost, the cluster has no majority.
+
+That is why a three-voter design is a useful small HA topology: it can tolerate one unavailable voter while retaining a majority. In production, those voters must also be placed in genuinely independent failure domains.
+
+### 26.6 Our Mac lab example: three processes, one VM
+
+The planned experiment uses the existing `k3s-server` VM (`172.16.204.133`) and runs three separate etcd processes on loopback:
+
+| Member | Client URL | Peer URL | Data directory |
+|---|---|---|---|
+| etcd-1 | `127.0.0.1:2379` | `127.0.0.1:2380` | `/var/lib/etcd-lab/member1` |
+| etcd-2 | `127.0.0.1:2479` | `127.0.0.1:2480` | `/var/lib/etcd-lab/member2` |
+| etcd-3 | `127.0.0.1:2579` | `127.0.0.1:2580` | `/var/lib/etcd-lab/member3` |
+
+Each process has a distinct member name, client port, peer port, and persistent data directory. All three are configured as members of the same initial cluster. The URLs bind to loopback so this learning cluster is not exposed to the VM network.
+
+This setup demonstrates the Raft protocol and quorum arithmetic, but it does **not** demonstrate host-level high availability:
+- All three voters share one Ubuntu VM.
+- All three share the same virtual disk and physical Mac.
+- If the VM or Mac fails, all three voters disappear together.
+- Separate processes and ports are not separate failure domains.
+
+The selected design is intentionally small for a Mac with 12 logical CPU cores and 32 GiB RAM. We will recheck free disk, memory, and CPU before installation. The processes will remain independent of K3s and CNPG.
+
+### 26.7 Three different protection layers — do not confuse them
+
+| Layer | What it protects | Example in this project |
+|---|---|---|
+| Kubernetes datastore consensus | Consistent Kubernetes control-plane state and API progress | K3s embedded etcd in a future three-server design; the current VMware K3s server was found using SQLite |
+| PostgreSQL HA replication | Database availability after a PostgreSQL instance/Pod failure | CNPG primary plus two asynchronous streaming replicas |
+| Backup and disaster recovery | Recovery from data loss, corruption, or loss of the primary environment | Independent base backups plus archived WAL, restored into a separate recovery environment |
+
+These mechanisms solve different problems. etcd quorum does not replicate PostgreSQL table data. PostgreSQL streaming replication does not provide Kubernetes API quorum. Neither replaces an independent backup and a tested restore.
+
+### 26.8 Planned hands-on quorum tests
+
+The standalone lab in Section 25 will use these scenarios after installation:
+
+| Test | Action | Expected concept to demonstrate |
+|---|---|---|
+| Q-01: healthy | Check all three members and write/read a test key | Three voters are healthy; quorum is 2 |
+| Q-02: one follower down | Stop one follower and write/read through the remaining cluster | Two of three voters retain quorum |
+| Q-03: leader down | Stop the current leader | Remaining two elect a leader; client may briefly retry |
+| Q-04: two members down | Stop two members and attempt a bounded-time request | One voter cannot form quorum or commit a new write |
+| Q-05: recovery | Restart stopped members with their original data directories | Members rejoin and cluster returns to healthy state |
+
+These are expected outcomes, not completed test results. We will capture actual commands and outputs before marking any scenario PASS. Never use `--force-new-cluster`, erase a member data directory, or re-bootstrap the cluster during a failure test.
+
+### 26.9 Production design comparison
+
+For a production Kubernetes control plane using embedded etcd, a common small HA design has three K3s server nodes, each running an etcd member, with a stable Kubernetes API endpoint in front of the servers. The three servers should be distributed across independent physical hosts and, where applicable, separate racks or availability zones. Backups of the etcd datastore and tested restore procedures are also required.
+
+Three etcd processes on one VM are only a learning simulation. Three server VMs on one Mac would still share a physical failure domain. The production architecture is a design target, not a capability currently implemented in this lab.
+
+**References:** [Raft consensus paper](https://raft.github.io/raft.pdf) · [etcd documentation](https://etcd.io/docs/) · [K3s high availability with embedded etcd](https://docs.k3s.io/datastore/ha-embedded)
