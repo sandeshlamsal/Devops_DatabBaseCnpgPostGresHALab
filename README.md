@@ -3383,3 +3383,194 @@ Not yet verified:
 **Next infrastructure test:** perform a controlled CNPG switchover using the established safe procedure. Before and after the role change, inspect the primary Pod and the RW Service's EndpointSlice (prefer EndpointSlice over the deprecated Endpoints API), compare the selected backend with the new primary, and reconnect the temporary client using the same unchanged Service DNS name. Do not perform a forced promotion or delete PVCs. Record connection interruption and recovery; do not claim automatic recovery of an already-open TCP session.
 
 **Production design comparison — not implemented:** a production application would use the stable CNPG RW Service or an explicitly designed pooler endpoint, hold credentials in a managed secret store, apply least-privilege database grants through controlled database migrations, and implement bounded reconnect/retry behavior with transaction-safety handling. Production-grade storage, independent failure domains, monitoring, backup/PITR, and DR remain separate workstreams.
+
+## 24. Next-stage HA/DR modernization plan — VMware Fusion K3s lab (planned)
+
+**Status: PLANNING ONLY — none of the stages below should be interpreted as implemented or verified.** This roadmap applies to the current VMware Fusion lab (K3s server at `172.16.204.133`, workers at `172.16.204.134`, `172.16.204.135`, and `172.16.204.136`). It is separate from the historical Multipass build and its recorded test results. Preserve the existing VMware cluster and PostgreSQL data while assessing and expanding it.
+
+### Objective
+
+Evolve the current single-control-plane K3s + three-instance CloudNativePG lab toward a production-style architecture, learning and testing each availability layer independently:
+
+1. CloudNativePG operator availability.
+2. Kubernetes control-plane availability.
+3. Dedicated PostgreSQL worker placement.
+4. Storage resilience independent of an individual worker's local disk.
+5. Disaster recovery in a separate failure domain.
+
+These layers address different failure modes. Operator redundancy does not replace Kubernetes API availability; PostgreSQL streaming replication does not provide storage portability or an independent DR copy.
+
+### Current VMware baseline (known facts)
+
+| Component | Current state |
+|---|---|
+| Physical host | One Intel MacBook Pro; 32 GiB RAM and 12 logical CPU cores |
+| K3s control plane | One server VM, node name `master`, IP `172.16.204.133` |
+| K3s workers | `k3s-worker1` (.134), `k3s-worker2` (.135), `k3s-worker3` (.136) |
+| Kubernetes | K3s `v1.37.4+k3s1` |
+| CNPG operator | One controller-manager Pod; last observed on `k3s-worker3` |
+| PostgreSQL | CNPG Cluster `postgres-ha`, three instances, one primary and two asynchronous replicas |
+| Storage | 5 GiB per instance on node-local `local-path` PVCs |
+| Failure-domain limitation | All VMs share one physical Mac; host failure affects the entire lab |
+
+The current CNPG operator placement was observed with:
+
+```bash
+ssh k3s-server 'sudo kubectl get pods -n cnpg-system -o wide'
+```
+
+Last observed operator Pod: `cnpg-controller-manager-7ddcbd45c5-zw2tj`, on `k3s-worker3`, Pod IP `10.42.4.3`. Recheck live state before making scheduling changes.
+
+### Phase 0 — Baseline and capacity assessment
+
+**Goal:** establish a reliable inventory and recovery point before changing scheduling or cluster topology.
+
+- [ ] Record Mac host CPU, memory, disk capacity and available disk.
+- [ ] Record each VM's vCPU, RAM, virtual disk size, free filesystem space and network configuration.
+- [ ] Verify all K3s node names, IPs, roles, labels, taints and readiness.
+- [ ] Identify the K3s datastore in use and document the current server configuration.
+- [ ] Record CNPG operator version, installation method, Deployment configuration, resource requests/limits, scheduling rules and Pod placement.
+- [ ] Record PostgreSQL Cluster specification, primary/replica placement, PVC/PV/StorageClass details, replication mode and current health.
+- [ ] Verify a usable database backup and document how it would be restored. Do not treat WAL archiving status alone as proof of a recoverable backup.
+- [ ] Capture a clean baseline of Services/EndpointSlices, Pods, PVCs, node conditions and replication state.
+- [ ] Update the architecture and test log before making changes.
+
+**Exit criteria:** current topology and resource headroom are documented; backup/recovery prerequisites and rollback steps are understood.
+
+### Phase 1 — CloudNativePG operator HA
+
+**Goal:** make the operator deployment resilient to an operator Pod or eligible node failure.
+
+- [ ] Review the installed CNPG version's official guidance for operator replicas and leader election before changing the Deployment.
+- [ ] Confirm whether the current installation method supports safely configuring multiple replicas; do not mix Helm and manually managed resources without resolving ownership.
+- [ ] Plan two operator replicas with leader election, if supported by the installed release and deployment method.
+- [ ] Spread replicas across separate eligible nodes using pod anti-affinity or topology spread constraints.
+- [ ] Set appropriate resource requests/limits and monitor operator health and leader-election behavior.
+- [ ] Apply the change during a controlled maintenance window and verify the elected leader and standby replica.
+- [ ] Test deletion/restart of one operator Pod and, separately, loss of its hosting worker.
+- [ ] Verify the PostgreSQL primary and replicas continue serving/replicating during operator interruption.
+- [ ] Verify reconciliation resumes after an operator leader becomes available.
+
+**Exit criteria:** operator leadership recovers after a tested Pod interruption, and the database's behavior during operator unavailability is documented.
+
+**Important limitation:** multiple operator replicas do not remove the single K3s API/control-plane failure domain. The operator needs the Kubernetes API to reconcile resources.
+
+### Phase 2 — K3s control-plane HA with embedded etcd
+
+**Goal:** remove the single K3s server as the Kubernetes API and datastore single point of failure.
+
+- [ ] Review K3s HA embedded-etcd requirements and the current installation's compatibility before converting or rebuilding.
+- [ ] Decide whether to build a clean three-server cluster alongside the existing lab or perform a carefully planned migration. Do not assume an existing single-server datastore can be converted in place without risk.
+- [ ] Plan three K3s server nodes with embedded etcd and an odd-member quorum.
+- [ ] Provide a stable API registration endpoint/load balancer for joining agents and clients.
+- [ ] Verify certificates, server tokens, node addresses, firewall rules, time synchronization and datastore backup procedures.
+- [ ] Join the server nodes and verify etcd membership and cluster health.
+- [ ] Test the loss of one server and confirm API availability with the remaining quorum.
+- [ ] Restore the failed server and verify it rejoins cleanly.
+- [ ] Test worker scheduling and CNPG reconciliation during a single control-plane-node outage.
+
+**Exit criteria:** three-server embedded-etcd cluster is healthy, and a one-server failure test preserves API availability and quorum.
+
+**Lab limitation:** three server VMs on one Mac only demonstrate VM-level behavior. They do not provide independent physical-host, rack, power or availability-zone resilience.
+
+### Phase 3 — Dedicated PostgreSQL worker pool
+
+**Goal:** separate database workloads from general system/control-plane workloads and make placement explicit.
+
+- [ ] Define dedicated database-worker labels and taints/tolerations.
+- [ ] Decide which nodes are eligible for PostgreSQL and which are reserved for system services.
+- [ ] Configure CNPG instance placement and anti-affinity/topology spread so database instances occupy separate eligible workers.
+- [ ] Confirm sufficient CPU, memory and disk capacity for three PostgreSQL instances plus Kubernetes system workloads.
+- [ ] Verify primary and replicas are distributed as intended.
+- [ ] Test primary Pod failure, replica worker failure and database worker recovery as separate scenarios.
+- [ ] Record application-visible interruption, recovery time, replication state and data-loss exposure.
+
+**Exit criteria:** database placement is intentional, verified, and repeatable; failure tests distinguish Pod failure from worker and storage failure.
+
+### Phase 4 — Storage resilience
+
+**Goal:** avoid depending on a single worker's local disk for durable database recovery.
+
+- [ ] Evaluate CSI-backed storage options appropriate to the lab and production target (for example, a supported distributed storage system or cloud block storage).
+- [ ] Review capacity, replication factor, failure domains, performance, backup integration and operational overhead before choosing a platform.
+- [ ] Design storage placement and failure behavior before migrating any PostgreSQL PVC.
+- [ ] Test dynamic provisioning, attachment, detach/reattach and recovery after a worker outage using disposable test volumes first.
+- [ ] Plan and execute any PostgreSQL storage migration only with a verified backup and documented rollback.
+- [ ] Verify data integrity and database recovery after storage failure tests.
+- [ ] Document the distinction between storage replication, PostgreSQL streaming replication and independent backups.
+
+**Exit criteria:** a tested storage design can recover data after the defined node/storage failure; do not claim storage HA merely because a CSI driver is installed.
+
+**Design note:** keep separate PostgreSQL data volumes for each CNPG instance. Do not mount one writable PostgreSQL data directory simultaneously into primary and standby instances.
+
+### Phase 5 — Disaster recovery
+
+**Goal:** recover PostgreSQL in a separate failure domain if the primary Kubernetes environment or site is lost.
+
+- [ ] Define business-oriented RPO and RTO targets before choosing the DR design.
+- [ ] Configure supported CNPG base backups and WAL archiving to independent object storage.
+- [ ] Protect backup credentials and object storage with least privilege, encryption and retention/immutability controls appropriate to the environment.
+- [ ] Verify backup completion and WAL continuity; monitor backup and archive failures.
+- [ ] Build a separate DR Kubernetes environment or otherwise isolated recovery target.
+- [ ] Choose and document the recovery model: restore/PITR, or a continuously maintained standby where justified.
+- [ ] Perform a restore into a separate cluster and validate database consistency and application access.
+- [ ] Simulate primary-environment loss and execute the DR runbook.
+- [ ] Measure actual RPO/RTO, document gaps, and repeat the exercise after fixes.
+- [ ] Document failback and the prevention of split-brain or dual-writer operation.
+
+**Exit criteria:** an independent recovery copy exists and a full recovery exercise has succeeded within the agreed RPO/RTO. A configured backup job alone is not a DR test.
+
+### Target logical architecture (production design; not implemented)
+
+```text
+Independent infrastructure / failure domains
+|
++-- Kubernetes control plane
+|   +-- K3s server 1 (embedded etcd)
+|   +-- K3s server 2 (embedded etcd)
+|   +-- K3s server 3 (embedded etcd)
+|   +-- Stable Kubernetes API endpoint
+|
++-- System / general-purpose worker pool
+|   +-- CNPG operator replica 1
+|   +-- CNPG operator replica 2 (leader election)
+|
++-- Dedicated PostgreSQL worker pool
+|   +-- PostgreSQL instance (primary or standby)
+|   +-- PostgreSQL instance (primary or standby)
+|   +-- PostgreSQL instance (primary or standby)
+|   +-- Resilient CSI-backed persistent storage
+|
++-- Independent backup / DR failure domain
+    +-- Base backups and archived WAL
+    +-- Separate recovery cluster or standby
+    +-- Tested restore / promotion / failback runbooks
+```
+
+The diagram is conceptual. Production placement should span genuinely independent failure domains (such as separate availability zones); separate VMs on one physical host are not equivalent.
+
+### Project-wide validation and evidence
+
+| Area | Required evidence |
+|---|---|
+| Operator HA | Leader/standby status and successful operator Pod/node interruption test |
+| Control-plane HA | Three healthy etcd members and successful one-server failure test |
+| PostgreSQL HA | Primary/replica health, replication state, failover and client reconnection observations |
+| Storage HA | PVC/volume recovery and data-integrity verification after a defined failure |
+| DR | Successful restore or standby recovery, measured RPO/RTO and documented failback |
+
+For every stage, record the exact environment, commands, timestamps, observed output, result, limitations and rollback/recovery steps. Mark a stage **PASS** only after the stated evidence is captured. Keep lab-verified facts separate from production recommendations and planned work.
+
+### Safety and sequencing rules
+
+- Preserve the existing VMware cluster as the reference environment until a migration/rebuild strategy is agreed.
+- Do not power off nodes, change scheduling, restart operators, alter PVCs or modify the K3s datastore during Phase 0 inventory.
+- Take and verify backups before disruptive changes.
+- Use disposable data and isolated test workloads for destructive storage and failure exercises.
+- Run one failure scenario at a time; do not combine control-plane, primary, worker and storage failures in the same initial test.
+- Do not assume asynchronous replication provides zero RPO.
+- Do not infer exact RTO from a successful recovery; measure it.
+- Do not represent the single-Mac lab as production-grade physical HA or DR.
+
+**Next action:** complete Phase 0 inventory and capacity assessment. No Phase 1 changes should be made until the current operator installation method, resource headroom, and backup/recovery position are understood.
+
