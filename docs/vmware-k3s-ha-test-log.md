@@ -1,0 +1,139 @@
+# VMware Fusion K3s + CloudNativePG HA Test Log
+
+> **Scope:** This document records the newer VMware Fusion lab. It is separate from the earlier Multipass lab history already documented in the repository README. Only observed results are marked PASS; planned tests are not represented as completed.
+
+## Lab environment
+
+| Item | Verified value |
+|---|---|
+| Host | Intel MacBook Pro; all VMs share this one physical host |
+| Hypervisor | VMware Fusion |
+| VM operating system | Ubuntu 26.04.1 LTS |
+| Kubernetes distribution | K3s |
+| Kubernetes version | v1.37.4+k3s1 |
+| Container runtime | containerd 2.3.8-k3s1 |
+| CNPG namespace | `postgres-db` |
+| CNPG cluster | `postgres-ha` |
+| PostgreSQL instances | 3 |
+| PostgreSQL image | `ghcr.io/cloudnative-pg/postgresql:19.0-system-trixie` |
+| Storage | 5 GiB per instance, `local-path`, RWO |
+| Replication mode | Asynchronous (`sync_state=async`) |
+
+### VM and Kubernetes node mapping
+
+| VM | Kubernetes node | IP |
+|---|---|---|
+| K3s server | `master` | `172.16.204.133` |
+| Worker 1 | `k3s-worker1` | `172.16.204.134` |
+| Worker 2 | `k3s-worker2` | `172.16.204.135` |
+| Worker 3 | `k3s-worker3` | `172.16.204.136` |
+
+All four VMs run on the same Mac. This lab can demonstrate Kubernetes node and PostgreSQL instance behavior, but it does **not** provide physical-host, availability-zone, or site-level high availability.
+
+## HA-01 — Worker 1 outage and recovery
+
+**Result: PASS**
+
+### Objective
+
+Validate how the CNPG cluster responds when a worker hosting a PostgreSQL replica becomes unavailable, confirm that the primary remains writable, and verify that the returning worker's PostgreSQL instance rejoins as a replica.
+
+### State before the test
+
+The three-instance cluster was healthy:
+
+| Instance | Node | Role before outage |
+|---|---|---|
+| `postgres-ha-1` | `k3s-worker1` | Replica |
+| `postgres-ha-2` | `k3s-worker2` | Primary |
+| `postgres-ha-3` | `k3s-worker3` | Replica |
+
+The cluster reported 3/3 Ready. The primary's read/write Service was `postgres-ha-rw`.
+
+### Procedure and observed behavior
+
+1. The `k3s-worker1` VM was intentionally powered off.
+2. Kubernetes reported worker1 as `NotReady`.
+3. The PostgreSQL Pod `postgres-ha-1` remained in `Terminating` while its node was unavailable.
+4. CloudNativePG continued with `postgres-ha-2` as the primary on worker2; `postgres-ha-3` remained a replica.
+5. The read/write Service endpoint was observed at `10.42.2.4:5432`, matching the primary Pod `postgres-ha-2`.
+6. A test write was executed against the primary over TCP using the application password from Kubernetes Secret `postgres-ha-app`. The first local-socket attempt encountered PostgreSQL peer authentication; a subsequent TCP attempt initially had a shell-quoting issue. The corrected heredoc-based SQL command succeeded.
+7. The test table `ha_failover_test` was created if absent and a row was inserted.
+
+Successful SQL result:
+
+```text
+CREATE TABLE
+INSERT 0 1
+
+ id | test_name         | created_at
+----+-------------------+-------------------------------
+  1 | worker1-down-test | 2026-12-22 01:30:12.582563+00
+(1 row)
+```
+
+8. Worker1 was powered back on. SSH connectivity returned and the `k3s-agent` service was active.
+9. Kubernetes reported all four nodes Ready again.
+10. CloudNativePG recreated/recovered `postgres-ha-1` on worker1 as a replica. The cluster returned to 3/3 Ready, with `postgres-ha-2` remaining primary.
+
+### Post-recovery verification
+
+Observed PostgreSQL Pod placement and state:
+
+| Pod | Node | Role | Status |
+|---|---|---|---|
+| `postgres-ha-1` | `k3s-worker1` | Replica | Running, Ready 1/1 |
+| `postgres-ha-2` | `k3s-worker2` | Primary | Running, Ready 1/1 |
+| `postgres-ha-3` | `k3s-worker3` | Replica | Running, Ready 1/1 |
+
+The primary's `pg_stat_replication` query showed both replicas in `streaming` state with asynchronous replication:
+
+```text
+ application_name | client_addr | state     | sync_state | sent_lsn   | write_lsn  | flush_lsn  | replay_lsn
+------------------+-------------+-----------+------------+------------+------------+------------+------------
+ postgres-ha-3    | 10.42.4.6   | streaming | async      | 0/0F000118 | 0/0F000118 | 0/0F000118 | 0/0F000118
+ postgres-ha-1    | 10.42.1.6   | streaming | async      | 0/0F000118 | 0/0F000118 | 0/0F000118 | 0/0F000118
+```
+
+The matching LSN values were observed at query time and confirmed that both replicas had caught up to the primary at that point.
+
+### Conclusion
+
+The worker1 outage and recovery exercise passed:
+
+- Kubernetes detected the unavailable worker.
+- The primary on worker2 remained active.
+- The read/write Service pointed to the primary.
+- A test write succeeded while worker1 was down.
+- Worker1 returned and its PostgreSQL instance rejoined as a replica.
+- The cluster returned to 3/3 Ready with both replicas streaming.
+
+**This was a replica-worker outage test, not a primary-worker outage test.** The test did not establish a measured RTO; no precise outage-to-recovery duration was captured.
+
+## Important limitations and interpretation
+
+1. **Asynchronous replication:** `sync_state=async` means a commit acknowledged by the primary is not guaranteed to have reached a standby at the instant of a sudden primary failure. Zero RPO has not been demonstrated.
+2. **Node-local storage:** each instance uses a 5 GiB `local-path` PVC. A Pod restart with its original volume is not equivalent to moving that data to another worker. Worker-loss behavior must be interpreted separately from Pod deletion/recreation.
+3. **Single physical failure domain:** all four VMs are hosted on one Mac. A Mac, host OS, or host-storage failure takes down the entire lab.
+4. **No DR proof:** continuous WAL archiving alone is not proof of a usable independent base backup and restore process. Independent backup and restore testing remain outstanding.
+5. **No measured RTO:** the test established recovery behavior but did not collect timestamps adequate to calculate a defensible RTO.
+
+## Test execution tracker
+
+| Test | Scenario | Status |
+|---|---|---|
+| HA-01 | Worker1 outage while hosting a replica; primary remains writable; worker recovery and replica rejoin | **PASS** |
+| HA-02 | Worker2 outage while hosting the primary | Not run in this VMware lab |
+| HA-03 | Planned/graceful primary switchover in this VMware lab | Not recorded in this test log |
+| HA-04 | Client reconnection through `postgres-ha-rw` after primary change | Not recorded in this test log |
+| DR-01 | Independent base backup and WAL archive destination | Pending |
+| DR-02 | Restore to a separate cluster | Pending |
+| DR-03 | Validate restored data and client connectivity | Pending |
+
+Do not infer that a test passed from a planned procedure or from results belonging to the earlier Multipass lab.
+
+## Production architecture comparison
+
+A production design should place Kubernetes workers and storage across independent failure domains, use storage with documented durability and recovery characteristics, define replication policy from explicit RPO/RTO requirements, and store verified backups outside the primary cluster's failure domain. Where site recovery is required, maintain a separate region or independent recovery environment and regularly test restoration.
+
+The VMware lab is a learning environment. Its results are useful for understanding CNPG behavior but are not evidence of production-grade infrastructure HA or disaster recovery.
