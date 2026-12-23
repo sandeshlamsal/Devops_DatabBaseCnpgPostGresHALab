@@ -1,7 +1,7 @@
 # VMware Fusion K3s Three-Server Embedded-etcd HA Plan
 
 **Status: PLANNED — not yet implemented or tested.**  
-**Last updated:** 2026-12-23 UTC  
+**Last updated:** 2026-12-23 UTC — updated with existing-VM server topology and HAProxy/Keepalived API endpoint design  
 **Scope:** Evolve the current VMware Fusion K3s lab from one SQLite-backed server to three K3s server nodes using embedded etcd, while preserving the existing three-worker CloudNativePG PostgreSQL deployment.
 
 > This is a lab implementation plan, not a claim that the cluster currently has control-plane HA. The three server VMs will still share one physical Intel MacBook Pro and therefore one physical failure domain.
@@ -100,6 +100,59 @@ The 12-vCPU total is a virtual allocation across 12 logical host cores, not a gu
 
 All three server VMs remain on the same physical Mac. This demonstrates multi-VM control-plane behavior but not host-level or site-level HA.
 
+## 3.1 Updated topology decision — reuse the existing three database workers
+
+**Design decision (23 December 2026):** the preferred lab topology is now to convert the existing `master`, `k3s-worker1`, and `k3s-worker2` VMs into the three K3s server / embedded-etcd members. Keep `k3s-worker3` as a K3s agent. This supersedes the earlier six-VM proposal in Section 3 for this lab; do not create two additional VMs unless a later capacity review explicitly changes the decision.
+
+| Existing VM | IP | Planned K3s role | PostgreSQL eligibility |
+|---|---|---|---|
+| `master` | `172.16.204.133` | Server + etcd voter 1 | Not currently in the CNPG worker pool |
+| `k3s-worker1` | `172.16.204.134` | Server + etcd voter 2 | Keep `lab-role=postgres-worker` |
+| `k3s-worker2` | `172.16.204.135` | Server + etcd voter 3 | Keep `lab-role=postgres-worker` |
+| `k3s-worker3` | `172.16.204.136` | Agent | Keep `lab-role=postgres-worker` |
+
+The three PostgreSQL instances must remain eligible to schedule across worker1, worker2, and worker3. K3s server nodes are not automatically dedicated/unschedulable; do not add control-plane taints or remove the PostgreSQL labels as part of this plan. Confirm actual taints, labels, resource requests, system-pod placement, and CNPG anti-affinity before converting either worker. A three-server topology that silently removes worker1 or worker2 from the CNPG eligible pool would change the database design and is not accepted.
+
+**Resource gate:** all four existing VMs are configured at 2 vCPU and 6 GiB RAM, while the master K3s service was observed using approximately 2.7 GiB (peak approximately 2.8 GiB). Node metrics are point-in-time and differ in scope from systemd process memory. The Mac host has 32 GiB RAM and observed substantial compressor and swap use. Reusing existing VMs avoids adding guest memory, but it does not prove that 6 GiB per VM is sufficient after worker1/worker2 become servers. Before conversion, collect fresh sustained host and guest memory/CPU samples, review per-node allocatable/requests and actual pod placement, and define a resource adjustment/rollback plan. Do not reduce guest RAM or change scheduling without a separate measured decision.
+
+## 3.2 Stable Kubernetes API and registration endpoint — HAProxy + Keepalived
+
+The three API servers need a stable endpoint that does not depend on the current `master` IP. The chosen design direction is a virtual IP (VIP) managed by Keepalived across the three server VMs, with HAProxy running on all three server VMs and forwarding TCP traffic to the K3s API listeners on the three servers.
+
+**Proposed addressing (not yet verified or configured):**
+
+| Item | Proposed value | Status |
+|---|---|---|
+| VIP | `172.16.204.130` | Candidate only; confirm outside DHCP/static reservations and check for conflicts before use |
+| DNS name | `k3s-api.lab` | Optional lab name; requires consistent resolution on Mac and all VMs |
+| HAProxy frontend | `VIP:6444` | Proposed external client/registration port |
+| K3s API backends | `172.16.204.133:6443`, `.134:6443`, `.135:6443` | Existing/planned server API listeners |
+
+**Port separation is intentional:** HAProxy will listen on the VIP at TCP 6444 and forward to each K3s API server on TCP 6443. This avoids trying to bind HAProxy and the local K3s API server to the same TCP port on a server VM. The final port and TLS configuration must be validated before deployment. Add the VIP (and DNS name if used) to the K3s server TLS SAN configuration on all servers before clients use the endpoint. The endpoint URL for agents, joining servers, and the Mac kubeconfig will use the VIP and frontend port, for example `https://172.16.204.130:6444`.
+
+**Proxy/VIP placement:**
+- Install HAProxy and Keepalived on each of the three K3s server VMs; no additional proxy VM is proposed.
+- Keepalived manages one active VIP owner at a time. Configure peer communication using a VMware-network-compatible VRRP mode; validate whether unicast VRRP is required/appropriate on the VMware NAT network and whether protocol 112 is permitted. Do not assume multicast VRRP works.
+- HAProxy runs on all three servers and checks the three API backends. Configure backend health checks and avoid forwarding to an unhealthy API listener.
+- Keepalived health tracking must withdraw or move the VIP if the local HAProxy process or local host fails. Validate the exact health-check behavior; a running Keepalived process alone is not sufficient.
+- Reserve the VIP in the network plan and verify it is unused from the Mac and all nodes before assigning it. Do not assume `.130` is available.
+- Verify routes, firewall rules, DNS/hosts resolution, TCP reachability, and certificate validation from Mac and every K3s node.
+
+**Failure-domain and design limitations:** the VIP/proxy services share the same three VMs and the same physical Mac as the K3s servers. This removes dependence on one server IP for ordinary server-level failures, but it does not protect against loss of the Mac, VMware virtual network, or shared host storage. Keepalived/VRRP and HAProxy failures must be tested separately from etcd quorum.
+
+**Endpoint validation tests (planned, not executed):**
+
+| Test | Action | Acceptance evidence |
+|---|---|---|
+| API-ENDPOINT-01 | All three API backends healthy; connect through VIP | TLS validation succeeds; API responds through VIP; backend health shows all three available |
+| API-ENDPOINT-02 | Stop/disable HAProxy on current VIP owner | Health tracking moves VIP; clients reconnect through the same endpoint |
+| API-ENDPOINT-03 | Make current VIP owner unavailable | VIP is acquired by another proxy host; endpoint recovers without client URL changes |
+| API-ENDPOINT-04 | Make one K3s API backend unavailable | HAProxy marks only that backend unhealthy; API remains reachable through remaining healthy servers |
+| API-ENDPOINT-05 | Restore failed proxy/server | VIP ownership and backend health return to expected state; no duplicate VIP ownership |
+| API-ENDPOINT-06 | Validate agents and Mac kubeconfig | Agents and kubectl use VIP endpoint, not the individual master IP |
+
+Record timestamps, VIP ownership, HAProxy backend state, API response, TLS verification, agent reconnect behavior, and Kubernetes/CNPG health for each test. Do not mark the endpoint HA based only on a successful curl or ping.
+
 ## 4. Migration guardrails
 
 1. Do not start the SQLite-to-etcd conversion until K3s datastore backup and PostgreSQL recovery prerequisites are met.
@@ -137,15 +190,15 @@ All three server VMs remain on the same physical Mac. This demonstrates multi-VM
 
 **Exit criteria:** a successful restore is demonstrated, and the backup destination is independent of the source Mac failure domain. The restore evidence is now present; the independent destination and scheduled/PITR measurements are still outstanding, so this phase remains partial.
 
-### Phase 2 — Back up K3s and prepare the new server VMs
+### Phase 2 — Back up K3s and prepare the existing server candidates
 
 - [ ] Follow the K3s version-specific backup procedure for the current SQLite datastore, including the required server data and configuration.
 - [ ] Securely preserve the K3s server token and required configuration outside Git.
 - [ ] Verify that the backup is readable and document restore steps.
-- [ ] Create two Ubuntu server VMs in VMware Fusion.
-- [ ] Assign unique hostnames and stable IPs on the existing VMware network.
-- [ ] Configure time synchronization, disk capacity, SSH access, and host firewall rules.
-- [ ] Confirm connectivity among all three planned server nodes and from workers to the intended API/registration endpoint.
+- [ ] Reuse existing VMs `master`, `k3s-worker1`, and `k3s-worker2` as server candidates; do not create additional VMs under the current design.
+- [ ] Confirm their existing stable hostnames/IPs, time synchronization, disk capacity, SSH access, and host firewall rules.
+- [ ] Confirm connectivity among the three server candidates, worker3, Mac, and the proposed VIP before making changes.
+- [ ] Verify candidate VIP availability and VMware NAT/VRRP behavior; the proposed VIP is not yet allocated.
 - [ ] Record final CPU/RAM allocation and host pressure before proceeding.
 
 **Exit criteria:** three prepared server VMs, validated networking, and recoverable K3s and PostgreSQL backups.
@@ -244,7 +297,7 @@ Confirm the actual CNI and K3s networking configuration before applying firewall
 - [ ] Phase 5 — stable API endpoint and scheduling review
 - [ ] Phase 6 — one-member failure, leader failure, two-member loss, and recovery tests
 
-**Current status (23 December 2026 UTC):** the control-plane expansion remains planned only. The observed cluster is still one SQLite-backed K3s server plus three workers; no new server VMs have been created and no datastore conversion has been performed. The PostgreSQL backup/recovery prerequisite has advanced: a manual base backup and separate-cluster restore are verified, but the Garage destination is still on the same Mac, the first scheduled backup is pending, PITR and measured RPO/RTO are not complete, and independent DR is not established.
+**Current status (23 December 2026 UTC):** the control-plane expansion and HAProxy/Keepalived endpoint remain planned only. The current four-VM topology is still one SQLite-backed K3s server plus three agents; no server conversion, VIP allocation, proxy installation, or endpoint migration has been performed. The observed cluster is still one SQLite-backed K3s server plus three workers; no new server VMs have been created and no datastore conversion has been performed. The PostgreSQL backup/recovery prerequisite has advanced: a manual base backup and separate-cluster restore are verified, but the Garage destination is still on the same Mac, the first scheduled backup is pending, PITR and measured RPO/RTO are not complete, and independent DR is not established.
 
 ## 10. References
 
