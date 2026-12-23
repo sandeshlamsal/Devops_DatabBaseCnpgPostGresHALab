@@ -12,6 +12,7 @@
 | Subject | Authoritative document |
 |---|---|
 | Current VMware node inventory, baseline, and executed HA evidence | [VMware K3s + CNPG HA test log](../vmware-k3s-ha-test-log.md) |
+| Phase 0 baseline, host capacity, Garage S3 verification, and PVC/PV evidence | [Phase 0 checkpoint](../phase-0-baseline-capacity-data-protection-checkpoint.md) |
 | HA-04 client reconnection procedure and evidence | [HA-04 client reconnection runbook](../ha-04-client-reconnection-runbook.md) |
 | Manual backup, Garage, Barman Cloud, and restore procedure | [Garage + Barman Cloud backup/restore runbook](../postgres-garage-barman-cloud-backup-restore-runbook.md) |
 | Host, VMware, Docker, and guest resource measurements | [Resource sizing snapshot](../mac-vmware-docker-resource-sizing.md) |
@@ -87,18 +88,29 @@ Historical Multipass test IDs and results are not interchangeable with these VMw
 
 **Purpose:** establish a safe baseline before disruptive tests or adding VMs.
 
-Required checks:
+**Latest recorded outcome (23 December 2026): PARTIAL.** The read-only baseline, Garage S3 object listing, host capacity sample, and PVC/PV node-affinity mapping were completed. The manual backup and isolated restore are verified. The first scheduled backup is still pending; therefore the Phase 0 exit gate is not met.
 
-1. Confirm all four K3s nodes are Ready and record node conditions.
-2. Confirm source Cluster `postgres-ha` is healthy 3/3; record current primary, replica placement, PVC/PV mapping, and replication state.
-3. Confirm the separate restore cluster's status and decide whether it should remain running during the next test. Do not delete it as part of this plan.
-4. Verify the manual backup remains discoverable and the restore evidence is retained.
-5. Check whether the scheduled backup has run successfully.
-6. Capture Mac memory pressure, swap allocation and swap-in/swap-out deltas over an interval, CPU idle/load, and free disk. Do not treat cumulative `vm_stat` counters as current swap usage.
-7. Confirm Garage health and available capacity. Remember that it shares the Mac failure domain.
-8. Confirm the VMware kubeconfig and SSH tunnel target the VMware K3s cluster, not the separate local kind cluster.
+Detailed commands, evidence, limitations, and observed values are recorded in the [Phase 0 checkpoint](../phase-0-baseline-capacity-data-protection-checkpoint.md). Key findings:
 
-**Exit gate:** current cluster state is understood, a recent recoverable backup is available, host capacity is acceptable for the selected test, and no unrelated maintenance is in progress. If any condition is unclear, stop and investigate before failure injection.
+- All four K3s nodes were Ready; source Cluster `postgres-ha` was healthy 3/3 at the captured snapshot. Primary was `postgres-ha-3` on worker3 at that time; re-discover live roles before any test.
+- Manual backup `postgres-ha-first-manual` completed (backup ID `20261223T044243`). Separate restore Cluster `postgres-restore-test` restored successfully.
+- Garage v2.6.0 was healthy as a single node; `cnpg-backups` contained 16 objects (4.5 MB). A temporary command-scoped Garage credential override enabled successful S3 object listing. The earlier AccessDenied was caused by the local AWS CLI using a different credential source/key; no CNPG Secret change was needed.
+- Selected timeline-3 WAL objects and the timeline history object were present. This does not establish sustained WAL continuity or PITR.
+- Mac capacity samples showed 77% free memory pressure, low CPU load, approximately 2.5 MiB swap-ins over a 60-second sample, and no swap-outs during that sample. Keep the four-VM topology; do not infer that two additional VMs are safe from one snapshot.
+- Source PVCs are 5 GiB RWO `local-path` volumes with required node affinity to their individual workers. PV reclaim policy is `Delete`. Restore-test PVC is on worker1. This is node-local storage, not storage HA; preserve source PVCs.
+- HA-04's temporary SQL transaction was rolled back; it did not test persistent application-table authorization.
+
+Required remaining checks:
+
+1. Verify the first scheduled Backup resource reaches `completed` and its objects are visible.
+2. Recheck current node/cluster health, primary and replica placement, replication state, and PVC/PV mapping immediately before any disruptive test.
+3. Recheck host memory pressure, swap trend, CPU/load, and free disk.
+4. Confirm no backup, restore, upgrade, storage migration, or unrelated maintenance is active.
+5. Confirm VMware console access and a worker recovery procedure.
+
+**Exit gate:** current cluster state is understood, a fresh successful backup is available, host capacity is acceptable for the selected test, and no unrelated maintenance is in progress. If any condition is unclear, stop and investigate before failure injection.
+
+**Safety:** completion of Phase 0 documentation does not authorize HA-02. The user must explicitly approve the specific disruptive action before a worker/VM is stopped or powered off.
 
 ### Phase 1 — Complete backup and recovery evidence
 
