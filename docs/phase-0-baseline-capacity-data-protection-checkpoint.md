@@ -56,7 +56,7 @@ Observed ScheduledBackup `postgres-ha-daily`:
 - Schedule: `0 0 2 * * *` (02:00 UTC daily).
 - Target: `prefer-standby`.
 - Method: plugin; plugin name `barman-cloud.cloudnative-pg.io`.
-- At the captured check, its status showed `lastCheckTime: 2026-12-23T04:49:08Z`; no scheduled Backup resource had yet been observed.
+- **Earlier pre-execution snapshot:** its status showed `lastCheckTime: 2026-12-23T04:49:08Z`; no scheduled Backup resource had yet been observed at that point. The one-time trigger and completed Backup are documented below.
 
 Manual Backup:
 
