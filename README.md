@@ -193,14 +193,17 @@ We will implement one phase at a time and record the exact commands, configurati
 
 ### Phase 7 — Backup and recovery
 
-- [ ] Learn the difference between a base backup and WAL archiving.
-- [ ] Deploy an S3-compatible destination such as MinIO, or use an S3 bucket.
-- [ ] Configure the currently recommended CloudNativePG backup plugin and version.
-- [ ] Take an on-demand backup.
-- [ ] Configure a scheduled backup.
-- [ ] Restore into a separate PostgreSQL cluster.
-- [ ] Practice point-in-time recovery (PITR).
-- [ ] Document backup verification and recovery steps.
+- [ ] Deploy and verify the S3-compatible destination (current lab path: native RustFS on the Mac; production comparison: independent S3/object storage).
+- [ ] Select and install a Barman Cloud CNPG-I Plugin version compatible with CNPG operator 1.31.0; verify plugin health and configuration.
+- [ ] Configure bucket access and credentials without committing secrets to Git.
+- [ ] Run a manual Barman base backup and verify its CNPG status and objects in the bucket.
+- [ ] Generate WAL activity, force a WAL segment switch, and verify WAL objects are uploaded.
+- [ ] Verify continuous WAL archiving over a measured interval and check for archive gaps/errors.
+- [ ] Configure and verify a scheduled base backup.
+- [ ] Restore a base backup into a separate PostgreSQL Cluster and validate marker data.
+- [ ] Perform PITR to a timestamp between two known marker transactions; verify the expected recovery boundary.
+- [ ] Record backup duration, WAL archive delay, restore duration, recovered data, and observed RPO/RTO.
+- [ ] Document backup verification, failure handling, and recovery runbooks.
 
 ### Phase 8 — GitOps with Argo CD
 
@@ -2246,6 +2249,8 @@ The exact object-storage provider, bucket, region, IAM role/policy, encryption k
 
 A successful backup command or an object appearing in storage is not enough. A backup is considered validated only after a restore test and database/application integrity checks.
 
+The BARMAN-01 through BARMAN-08 entries in Section 22 are the execution checklist for the hands-on Barman lab. They are separate from the broader DR use cases below. Keep every item at NOT RUN until its acceptance evidence is captured. For WAL validation, record both successful object upload and the ability to use the archived WAL during an actual restore; do not infer recoverability from an archive-status condition alone.
+
 ### 19.5 Restore scenarios and disaster edge cases
 
 | ID | Disaster scenario | Recovery exercise | Acceptance evidence | Safety / notes | Status |
@@ -3103,6 +3108,14 @@ This table is the current execution tracker. A test is marked PASS only when its
 | HA-10 | Replication lag/resource pressure | **PLANNED** | Not run; metrics/alerts not yet implemented. |
 | HA-11 | Kubernetes control-plane interruption/recovery | **PLANNED** | Not run; current K3s control plane is a single server VM. |
 | HA-12 | Full PostgreSQL cluster outage/recovery | **PLANNED — DR prerequisite** | Not run; backup/restore process is not yet configured and verified. |
+| BARMAN-01 | Barman Cloud CNPG-I Plugin installation and health | **NOT RUN** | Select a plugin release compatible with CNPG 1.31.0; verify plugin registration, health, and object-store configuration. |
+| BARMAN-02 | Manual base backup | **NOT RUN** | Trigger an on-demand CNPG/Barman backup; verify successful completion, backup metadata, and expected objects in the S3-compatible bucket. |
+| BARMAN-03 | WAL segment upload | **NOT RUN** | Generate committed test transactions, force a WAL segment switch, and verify the corresponding WAL is uploaded and visible in the bucket. |
+| BARMAN-04 | Continuous WAL archiving | **NOT RUN** | Generate WAL over a measured interval; verify archive progress, no unexplained gaps, and archive status/errors. A Cluster condition alone is not sufficient evidence. |
+| BARMAN-05 | Scheduled base backup | **NOT RUN** | Configure a schedule and verify that a scheduled backup completes and is discoverable in object storage. |
+| BARMAN-06 | Base backup restore | **NOT RUN** | Restore into a separate Cluster; verify PostgreSQL becomes Ready and known marker rows are present. Never overwrite the working cluster. |
+| BARMAN-07 | Point-in-time recovery (PITR) | **NOT RUN** | Create marker transactions before and after a chosen recovery timestamp; restore to that time using a base backup plus archived WAL and verify the expected marker boundary. |
+| BARMAN-08 | Object-store interruption and archive recovery | **NOT RUN** | In a controlled test, interrupt access to the test bucket; verify failures are surfaced, restore access, and confirm archiving resumes without an unrecoverable WAL gap. |
 
 ### Production architecture comparison — current phase
 
