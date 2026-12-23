@@ -394,3 +394,164 @@ Do not restart VMware networking, edit generated DHCP files, change VM network a
 ---
 
 **Documentation rule:** this file is a living lab record. When a setting changes, capture the command and actual output, update the observed-facts sections, and keep proposed architecture clearly labeled until it has been implemented and tested.
+
+
+## 13. Connectivity and preliminary firewall validation — 23 December 2026
+
+This section records the read-only checks performed while evaluating VMnet8 for the proposed three-server embedded-etcd design. The tests were run against the three proposed server nodes:
+
+| Node | Current hostname | VMnet8 address | Proposed role |
+|---|---|---:|---|
+| Server 1 | `master` | `172.16.204.133` | K3s server / etcd voter 1 |
+| Server 2 | `k3s-worker1` | `172.16.204.134` | Proposed K3s server / etcd voter 2 |
+| Server 3 | `k3s-worker2` | `172.16.204.135` | Proposed K3s server / etcd voter 3 |
+
+These checks do not change VM networking, firewall rules, or K3s configuration.
+
+### 13.1 Direct route selection — observed PASS
+
+Command run from the Mac:
+
+```bash
+for node in 172.16.204.133 172.16.204.134 172.16.204.135; do
+  echo
+  echo "===== ROUTES FROM $node ====="
+  ssh "sandesh@$node" \
+    'ip route get 172.16.204.133;
+     ip route get 172.16.204.134;
+     ip route get 172.16.204.135'
+done
+```
+
+Actual observed route results (condensed without changing the route values):
+
+| Source | Destination | Observed route |
+|---|---|---|
+| .133 | .134 | `172.16.204.134 dev ens33 src 172.16.204.133` |
+| .133 | .135 | `172.16.204.135 dev ens33 src 172.16.204.133` |
+| .134 | .133 | `172.16.204.133 dev ens33 src 172.16.204.134` |
+| .134 | .135 | `172.16.204.135 dev ens33 src 172.16.204.134` |
+| .135 | .133 | `172.16.204.133 dev ens33 src 172.16.204.135` |
+| .135 | .134 | `172.16.204.134 dev ens33 src 172.16.204.135` |
+
+Each node also reported its own address as a local route via `lo`. All inter-node routes select `ens33` and the node's own VMnet8 address as source. No gateway hop appears in these route lookups.
+
+**Interpretation:** Linux route selection is consistent with direct same-subnet communication over VMnet8. A route lookup alone does not prove that packets reach the peer; the ICMP test below provides that additional evidence.
+
+### 13.2 Bidirectional ICMP reachability — observed PASS
+
+Command run from the Mac; each source VM pinged all three addresses, including itself:
+
+```bash
+for node in 172.16.204.133 172.16.204.134 172.16.204.135; do
+  echo
+  echo "===== PING TEST FROM $node ====="
+  ssh "sandesh@$node" '
+    for target in 172.16.204.133 172.16.204.134 172.16.204.135; do
+      echo "--- $target ---"
+      ping -c 3 -W 2 "$target"
+    done
+  '
+done
+```
+
+Actual observed results:
+
+| Source | Destination | Packets transmitted | Packets received | Loss | Observed average RTT |
+|---|---|---:|---:|---:|---:|
+| .133 | .133 | 3 | 3 | 0% | 0.479 ms |
+| .133 | .134 | 3 | 3 | 0% | 1.075 ms |
+| .133 | .135 | 3 | 3 | 0% | 0.703 ms |
+| .134 | .133 | 3 | 3 | 0% | 0.571 ms |
+| .134 | .134 | 3 | 3 | 0% | 0.422 ms |
+| .134 | .135 | 3 | 3 | 0% | 0.742 ms |
+| .135 | .133 | 3 | 3 | 0% | 0.648 ms |
+| .135 | .134 | 3 | 3 | 0% | 0.824 ms |
+| .135 | .135 | 3 | 3 | 0% | 0.075 ms |
+
+**Actual result:** all nine ping checks received 3/3 replies; all reported 0% packet loss. The observed average RTTs ranged from 0.075 ms to 1.075 ms.
+
+**Interpretation:** basic IPv4/ICMP connectivity between the three proposed server nodes is working at the time of the test. This is useful baseline evidence for the etcd network design, but ICMP success does not prove TCP ports 2379/2380 or VRRP protocol 112 are permitted.
+
+### 13.3 etcd port listener check — observed PASS for no existing listener
+
+Command run from the Mac:
+
+```bash
+for node in 172.16.204.133 172.16.204.134 172.16.204.135; do
+  echo
+  echo "===== ETCD PORT CHECK: $node ====="
+  ssh "sandesh@$node" \
+    'sudo ss -lntp | grep -E ":(2379|2380)\\b" || echo "No listeners on 2379/2380"'
+done
+```
+
+Actual observed output on each node:
+
+```text
+===== ETCD PORT CHECK: 172.16.204.133 =====
+No listeners on 2379/2380
+
+===== ETCD PORT CHECK: 172.16.204.134 =====
+No listeners on 2379/2380
+
+===== ETCD PORT CHECK: 172.16.204.135 =====
+No listeners on 2379/2380
+```
+
+**Interpretation:** no process was listening on TCP 2379 or 2380 on the three nodes at test time. This is consistent with the current SQLite-backed K3s setup and indicates no existing listener conflict. It does not test whether a future etcd process could bind successfully under all conditions, nor whether network firewalls permit peer traffic.
+
+### 13.4 Preliminary nftables inspection — incomplete evidence; no firewall PASS assigned
+
+A read-only firewall inspection was requested using:
+
+```bash
+for node in 172.16.204.133 172.16.204.134 172.16.204.135; do
+  echo
+  echo "===== FIREWALL: $node ====="
+  ssh "sandesh@$node" '
+    echo "--- UFW ---"
+    sudo ufw status verbose
+    echo "--- nftables ---"
+    sudo nft list ruleset
+  '
+done
+```
+
+The output subsequently shared included K3s-managed nftables chains, including `KUBE-ROUTER-INPUT`, `KUBE-ROUTER-FORWARD`, `KUBE-NWPLCY-COMMON`, `KUBE-PROXY-FIREWALL`, and Kubernetes service/NAT chains. The shown IPv4 base-chain excerpts included `policy accept`; the K3s network-policy common chain included handling for invalid and established/related traffic and ICMP echo requests. The pasted excerpt also included IPv6 K3s-managed chains.
+
+**Evidence limitation:** the shared output did not include a clearly attributable UFW status for each of the three nodes, nor a complete, separately labeled nftables ruleset for every node. Therefore this inspection is recorded as **incomplete**, not as proof that all relevant traffic is allowed. Kubernetes-generated chains are not a substitute for checking the complete host firewall policy. Do not edit K3s-managed nftables chains directly.
+
+A compact follow-up inspection can capture the UFW status and base-chain policies separately on each node:
+
+```bash
+for node in 172.16.204.133 172.16.204.134 172.16.204.135; do
+  echo
+  echo "===== FIREWALL SUMMARY: $node ====="
+  ssh "sandesh@$node" '
+    echo "--- UFW ---"
+    sudo ufw status verbose
+    echo "--- nftables base chains ---"
+    sudo nft list ruleset | grep -E "table (inet|ip) |chain (INPUT|input|FORWARD|forward|OUTPUT|output)|hook (input|forward|output)|policy (accept|drop)"
+  '
+done
+```
+
+This follow-up command has been provided but its output has not yet been recorded. Do not mark the host-firewall review complete until the per-node results are captured and interpreted.
+
+### 13.5 What these tests establish — and what remains untested
+
+| Requirement | Current evidence | Status |
+|---|---|---|
+| Direct same-subnet route selection | All six inter-node lookups use `ens33` | PASS |
+| Basic IPv4 peer reachability | All nine ICMP checks 3/3, 0% loss | PASS |
+| No pre-existing etcd port listener | No TCP 2379/2380 listeners on all three nodes | PASS |
+| Complete UFW/nftables review | Shared output is incomplete and not attributable to all nodes | INCOMPLETE |
+| TCP 2379 client connectivity | Not tested; no etcd listener currently exists | NOT TESTED |
+| TCP 2380 peer connectivity | Not tested; no etcd listener currently exists | NOT TESTED |
+| VRRP IP protocol 112, multicast/unicast | Not tested | NOT TESTED |
+| Candidate VIP .137 ownership/conflict and DHCP exclusion | Not proven; .137 remains inside DHCP pool | NOT READY |
+
+The next network-validation step is to finish the compact per-node firewall summary, then plan non-disruptive TCP and VRRP packet-path tests. Because there is no etcd listener yet, a failed TCP connection to 2379/2380 at this stage would not by itself indicate a firewall block. Use a controlled temporary listener or an approved packet-level test when ready; do not start an etcd migration just to test the network.
+
+**Overall status:** route selection and ICMP reachability are confirmed for the three proposed server nodes. The host firewall review is still incomplete, and etcd TCP/VRRP traffic is not yet validated. No firewall, VMnet, DHCP, K3s, or VIP configuration has been changed.
