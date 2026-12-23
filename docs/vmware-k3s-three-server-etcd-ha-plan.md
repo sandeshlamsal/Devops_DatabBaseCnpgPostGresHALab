@@ -1,7 +1,7 @@
 # VMware Fusion K3s Three-Server Embedded-etcd HA Plan
 
 **Status: PLANNED — not yet implemented or tested.**  
-**Last planning baseline:** 2026-12-22  
+**Last updated:** 2026-12-23 UTC  
 **Scope:** Evolve the current VMware Fusion K3s lab from one SQLite-backed server to three K3s server nodes using embedded etcd, while preserving the existing three-worker CloudNativePG PostgreSQL deployment.
 
 > This is a lab implementation plan, not a claim that the cluster currently has control-plane HA. The three server VMs will still share one physical Intel MacBook Pro and therefore one physical failure domain.
@@ -41,7 +41,7 @@ VMware NAT network: `172.16.204.0/24`.
 | `k3s-worker2` | `172.16.204.135` | Worker / CNPG | ~5.2 GiB | 2 |
 | `k3s-worker3` | `172.16.204.136` | Worker / CNPG | ~5.2 GiB | 2 |
 
-All four nodes were `Ready` when inspected. K3s version: `v1.37.4+k3s1`. Ubuntu: 26.04.1 LTS. Each VM has a 28 GiB guest root filesystem; the server had 22 GiB available at inventory time.
+All four nodes were `Ready` when inspected. K3s version: `v1.37.4+k3s1`. Ubuntu: 26.04.1 LTS. Each VM has a 30 GB virtual disk and a 28 GiB guest root filesystem. The last inventory showed approximately 5.2 GiB RAM configured per guest. Across four VMs, this is 8 vCPU, approximately 20.8 GiB guest RAM, and 120 GB nominal virtual disk. The 8-vCPU allocation is about 67% of the host's 12 logical CPUs; guest RAM allocation is about 65% of the host's 32 GiB. Available host disk was not re-measured in this update.
 
 ### Datastore
 
@@ -239,7 +239,7 @@ Confirm the actual CNI and K3s networking configuration before applying firewall
 - [ ] Phase 5 — stable API endpoint and scheduling review
 - [ ] Phase 6 — one-member failure, leader failure, two-member loss, and recovery tests
 
-**Current status:** planning only. The observed cluster remains one SQLite-backed K3s server plus three workers; PostgreSQL is currently healthy with three CNPG instances. No new server VMs have been created and no datastore conversion has been performed.
+**Current status (23 December 2026 UTC):** the control-plane expansion remains planned only. The observed cluster is still one SQLite-backed K3s server plus three workers; no new server VMs have been created and no datastore conversion has been performed. The PostgreSQL backup/recovery prerequisite has advanced: a manual base backup and separate-cluster restore are verified, but the Garage destination is still on the same Mac, the first scheduled backup is pending, PITR and measured RPO/RTO are not complete, and independent DR is not established.
 
 ## 10. References
 
