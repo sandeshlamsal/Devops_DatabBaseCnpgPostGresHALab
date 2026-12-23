@@ -225,3 +225,15 @@ Record the following for every execution:
 2. Complete the Phase 0 host swap-trend/free-disk check and verify the first scheduled backup.
 3. Confirm timeline-3 WAL archival over a measured interval.
 4. Only then decide whether to execute HA-02. HA-02 is a disruptive test and is not authorized merely by documenting it.
+
+
+### PITR-01 — Point-in-time recovery — PASS (23 December 2026 UTC)
+
+- Target: `2026-12-23T12:11:45Z`.
+- Before-target marker `pitr-marker-20261223-1212utc` was present at `12:11:44.324934+00`.
+- After-target marker `pitr-after-target-20261223` was committed at `12:13:19.591136+00` and was absent from the restored database.
+- WAL `00000003000000000000001B` was archived; Garage object size was 16,638 bytes.
+- New isolated Cluster `postgres-pitr-test` reached healthy 1/1; `pg_is_in_recovery()=f`.
+- Final inventory: source `postgres-ha` 3/3 healthy; `postgres-restore-test` 1/1 healthy; `postgres-pitr-test` 1/1 healthy. All five 5 GiB PVCs were Bound.
+
+The detailed procedure, actual output, interpretation, and safety/cleanup notes are in the backup/restore runbook. No cluster was deleted. Independent off-Mac DR remains NOT RUN.
