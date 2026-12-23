@@ -109,7 +109,74 @@ The installed operator image is `ghcr.io/cloudnative-pg/cloudnative-pg:1.31.0`. 
 
 The cluster status previously reported `ContinuousArchiving=True` with a message that continuous archiving was working. This condition is not evidence that WAL objects have been uploaded to Garage. Actual object listing and restore evidence are required.
 
-## 5. Remaining implementation plan
+
+## 5. How cert-manager works in this architecture
+
+cert-manager is a Kubernetes certificate lifecycle manager. It automates certificate requests, issuance, storage, and renewal. It is not an S3 credential manager, a PostgreSQL backup tool, or a general-purpose encryption switch.
+
+### 5.1 Main building blocks
+
+| Resource/component | What it does |
+|---|---|
+| `Issuer` | A namespaced definition of the certificate authority/issuer used to sign requests. |
+| `ClusterIssuer` | A cluster-scoped issuer that can be referenced from multiple namespaces. |
+| `Certificate` | Desired certificate state: issuer reference, subject/SANs, validity, and the Kubernetes Secret where the certificate/key are stored. |
+| Controller | Watches resources, creates CertificateRequests, obtains signed certificates from the issuer, writes TLS Secrets, and renews certificates before expiry. |
+| Webhook | Validates and defaults cert-manager API resources; the API server uses TLS when calling it. |
+| CA injector (`cainjector`) | Injects CA bundles into annotated webhook/API-service configurations so clients can verify webhook serving certificates. |
+
+### 5.2 Certificate lifecycle
+
+1. An administrator installs cert-manager and its CRDs/controllers.
+2. An `Issuer` or `ClusterIssuer` is configured. It represents the authority that will sign certificates.
+3. A `Certificate` resource declares what certificate is needed and references that issuer.
+4. cert-manager creates a private key and CertificateRequest, obtains a signed certificate, and stores the certificate/key in the target Kubernetes TLS Secret.
+5. The consuming service mounts or references that Secret. cert-manager watches its validity and renews/reissues it before expiry.
+
+The application must support reloading or restarting when certificate material changes; certificate renewal alone does not guarantee every process reloads the new files automatically.
+
+### 5.3 Why Barman Cloud needs it
+
+The Barman Cloud CNPG-I plugin runs separately from the CloudNativePG operator. CloudNativePG plugin communication uses mutual TLS (mTLS): the operator authenticates the plugin and the plugin authenticates the operator. The two sides use TLS certificates held in Kubernetes Secrets, referenced by the plugin Service configuration.
+
+The Barman Cloud plugin installation creates the required Certificate and Issuer resources. cert-manager is the recommended way to issue and maintain those certificates. The plugin documentation also allows users to provide their own certificate bundles, but then the operator must manage issuance, CA trust, expiry, renewal, and rotation.
+
+Conceptual flow:
+
+```text
+Barman Cloud installation
+       |
+       +--> Issuer + Certificate resources
+                    |
+                    v
+             cert-manager
+                    |
+                    v
+          TLS Secrets (client/server)
+                    |
+                    v
+CloudNativePG operator <==== mTLS ====> Barman Cloud plugin
+                                             |
+                                             v
+                                       Garage S3 API
+```
+
+The plugin's mTLS channel protects operator-to-plugin communication. It is separate from the plugin's S3 connection to Garage. Our current Garage endpoint is HTTP on the private VMware lab network; cert-manager does not automatically turn that endpoint into HTTPS. Likewise, cert-manager does not create or rotate the Garage access key and does not configure PostgreSQL WAL archiving.
+
+### 5.4 What we will verify after installation
+
+- cert-manager, cainjector, and webhook deployments are available.
+- cert-manager CRDs are registered and the API is ready.
+- After Barman plugin installation, its Issuer and Certificate resources reach Ready.
+- The expected TLS Secrets exist in `cnpg-system` without exposing their data.
+- The Barman plugin Deployment becomes available and its Service has the expected CNPG plugin annotations.
+- CloudNativePG can establish the plugin connection; successful backup/WAL operations must then be tested separately.
+
+For this lab, a plugin-created self-signed issuer is an internal trust mechanism, not a publicly trusted CA. Production should use an approved PKI/issuer and documented trust, access, renewal, and rotation procedures.
+
+**References:** [cert-manager Certificate resources](https://cert-manager.io/docs/usage/certificate/), [Issuer and ClusterIssuer](https://cert-manager.io/docs/concepts/issuer/), [cert-manager webhook](https://cert-manager.io/docs/concepts/webhook/), [CA injector](https://cert-manager.io/docs/concepts/ca-injector/), [Barman Cloud plugin requirements](https://cloudnative-pg.io/plugin-barman-cloud/docs/intro/), and [CloudNativePG plugin mTLS](https://cloudnative-pg.io/documentation/current/cnpg_i/).
+
+## 6. Remaining implementation plan
 
 Perform one verified stage at a time. Do not modify PostgreSQL PVCs, replace the existing cluster, or claim backup completion based only on configuration.
 
@@ -150,7 +217,7 @@ Perform one verified stage at a time. Do not modify PostgreSQL PVCs, replace the
 
 No unchecked item should be marked complete without command output or other verification evidence.
 
-## 6. Security and operational notes
+## 8. Security and operational notes
 
 - Keep `~/garage-s3/.env` and `garage.toml` private; do not commit credentials or print them in terminal transcripts.
 - Use a dedicated bucket-scoped key for CNPG. Keep administrative credentials separate.
@@ -161,7 +228,7 @@ No unchecked item should be marked complete without command output or other veri
 - Protect the Mac and its storage. A Docker volume/bind mount is persistent across container recreation, but it is not a second copy or a backup of itself.
 - Do not expose the Garage endpoint or admin interface to the public internet.
 
-## 7. Lab versus production
+## 9. Lab versus production
 
 | Concern | Current lab | Production guidance |
 |---|---|---|
@@ -174,7 +241,7 @@ No unchecked item should be marked complete without command output or other veri
 
 **Important:** local object storage separates backup objects from the PostgreSQL PVCs, but does not make this single-Mac environment disaster-recovery ready. A Mac or host-disk failure can affect the Kubernetes lab and its Garage backup destination together.
 
-## 8. Official references
+## 10. Official references
 
 - [CloudNativePG 1.31 backup documentation](https://cloudnative-pg.io/docs/1.31/backup/)
 - [CloudNativePG current backup documentation and native Barman deprecation notice](https://cloudnative-pg.io/documentation/current/backup/)
