@@ -2,7 +2,7 @@
 
 A hands-on learning lab to build, operate, break, and recover a highly available PostgreSQL cluster on Kubernetes using **K3s**, **CloudNativePG (CNPG)**, **VMware Fusion** (current platform), **Multipass** (initial platform), and **Argo CD GitOps**.
 
-> **Current status (22 December 2026):** The four-node VMware Fusion K3s foundation is running on one Intel MacBook Pro. CNPG operator 1.31.0 is running in `cnpg-system`; the `postgres-ha` PostgreSQL cluster is healthy (3/3 Ready) with three 5 GiB local-path PVCs and asynchronous streaming replication. HA-01 worker1 node-loss recovery, HA-02 standby Pod recreation, HA-03 controlled primary Pod deletion/failover retry, HA-05 controlled switchover core checks, and HA-09 read/write Service endpoint and TLS client connectivity checks have the previously recorded results in the test log; application write-through-Service authorization remains incomplete. **S3 destination progress:** RustFS was removed after its local storage failed to reach format quorum. Garage v2.6.0 is now running in Docker on the Mac with persistent host directories, a single-node layout, and bucket `cnpg-backups`. Mac-side AWS CLI upload/download/content comparison/delete passed. All three K3s workers reached the S3 API endpoint (unauthenticated HTTP 403 responses, confirming network/API reachability only). **Not yet implemented:** Barman Cloud CNPG-I plugin, Kubernetes credentials/object-store configuration, base backup, verified WAL object uploads, scheduled backup, restore, and PITR. Cert-manager is not installed yet. Garage is a single-node service on the same Mac and is a lab endpoint, not independent DR. Keep lab-verified facts separate from production design and planned tests.
+> **Current status (22 December 2026):** The four-node VMware Fusion K3s foundation is running on one Intel MacBook Pro. CNPG operator 1.31.0 is running in `cnpg-system`; the `postgres-ha` PostgreSQL cluster is healthy (3/3 Ready) with three 5 GiB local-path PVCs and asynchronous streaming replication. HA-01 worker1 node-loss recovery, HA-02 standby Pod recreation, HA-03 controlled primary Pod deletion/failover retry, HA-05 controlled switchover core checks, and HA-09 read/write Service endpoint and TLS client connectivity checks have the previously recorded results in the test log; application write-through-Service authorization remains incomplete. **S3 destination progress:** RustFS was removed after its local storage failed to reach format quorum. Garage v2.6.0 is running in Docker on the Mac with persistent host directories, a single-node layout, and bucket `cnpg-backups`. Mac-side AWS CLI upload/download/content comparison/delete passed. Cert-manager 1.22.0 and Barman Cloud CNPG-I plugin 0.16.0 are installed; the plugin Deployment is running and its client/server certificates are Ready. A dedicated least-privilege Garage key is stored in Kubernetes Secret `postgres-db/garage-s3-credentials`. An authenticated Kubernetes Pod test on `k3s-worker1` successfully uploaded, downloaded, content-checked, and deleted an object through the Garage S3 endpoint. **Not yet implemented or verified:** CNPG `ObjectStore` configuration, PostgreSQL base backup, WAL object uploads/continuous archiving, scheduled backup, restore, and PITR. Garage is a single-node service on the same Mac and is a lab endpoint, not independent DR. Keep lab-verified facts separate from production design and planned tests.
 
 ## Lab platform evolution: Multipass to VMware Fusion
 
@@ -195,10 +195,11 @@ We will implement one phase at a time and record the exact commands, configurati
 
 - [x] Deploy Garage v2.6.0 in Docker on the Mac; create persistent metadata/data directories and bucket `cnpg-backups`.
 - [x] Verify S3 upload, download, content comparison, and delete from the Mac using AWS CLI.
-- [x] Verify unauthenticated S3 API reachability from all three K3s workers (HTTP 403; authenticated worker/Pod access is not yet tested).
-- [ ] Create a dedicated least-privilege Garage key for CNPG and store credentials in a Kubernetes Secret.
-- [ ] Select and install a Barman Cloud CNPG-I Plugin version compatible with CNPG operator 1.31.0; verify plugin health and configuration.
-- [ ] Configure bucket access and credentials without committing secrets to Git.
+- [x] Verify unauthenticated S3 API reachability from all three K3s workers (HTTP 403; this proves endpoint reachability only).
+- [x] Create a dedicated least-privilege Garage key for CNPG and store credentials in Kubernetes Secret `postgres-db/garage-s3-credentials`; secret values are not printed or committed.
+- [x] Install cert-manager 1.22.0 and Barman Cloud CNPG-I plugin 0.16.0; verify the plugin Deployment is running and its client/server certificates are Ready.
+- [x] Verify authenticated S3 upload, download, downloaded-content check, and delete from a Kubernetes Pod pinned to `k3s-worker1`.
+- [ ] Create and validate the CNPG `ObjectStore` resource and connect it to `postgres-ha`.
 - [ ] Run a manual Barman base backup and verify its CNPG status and objects in the bucket.
 - [ ] Generate WAL activity, force a WAL segment switch, and verify WAL objects are uploaded.
 - [ ] Verify continuous WAL archiving over a measured interval and check for archive gaps/errors.
@@ -293,7 +294,7 @@ The Mac must be powered on, awake, and connected to Tailscale. We will not expos
 
 ---
 
-**Current next step (backup phase):** Install and verify cert-manager, then install a Barman Cloud CNPG-I Plugin release compatible with CNPG 1.31.0. Create a dedicated Garage key and Kubernetes Secret, test authenticated S3 access from a Pod, and only then configure WAL archiving and a manual base backup. Restore and PITR remain required acceptance tests.
+**Current next step (backup phase):** Inspect the installed Barman Cloud plugin's `ObjectStore` CRD schema, create the `ObjectStore` in `postgres-db` using the existing `garage-s3-credentials` Secret, and configure the CNPG cluster's plugin integration. Then verify WAL uploads and a manual base backup before proceeding to scheduled backups, restore, and PITR.
 
 
 ## 10. Current build progress and verified configuration (19 December 2026)
@@ -3839,12 +3840,100 @@ The current object-store deployment is **Garage v2.6.0 in Docker on the Mac**. R
 
 Garage is running as container `garage-s3` from pinned image `dxflrs/garage:v2.6.0`. Its persistent host paths are `~/garage-s3/meta` and `~/garage-s3/data`; configuration and a private environment file are stored under `~/garage-s3`. The Garage S3 endpoint is `http://172.16.204.1:3900`, region `garage`, and bucket `cnpg-backups`. The S3 API is published on the VMware-facing Mac address; the admin API is bound to Mac loopback at `127.0.0.1:3903`. Garage reports one healthy node and replication factor 1.
 
-**Verified on 22 December 2026:** the Garage container is running; its single-node layout and bucket were created; AWS CLI 1.36.27 successfully listed the bucket, uploaded a test object, downloaded it, compared the content, and deleted it. From each of `k3s-worker1`, `k3s-worker2`, and `k3s-worker3`, an unauthenticated HTTP request to the S3 endpoint returned 403. This confirms network reachability and an HTTP response, not successful authenticated S3 operations from Kubernetes.
+**Verified on 22 December 2026:** the Garage container is running; its single-node layout and bucket were created; AWS CLI 1.36.27 successfully listed the bucket, uploaded a test object, downloaded it, compared the content, and deleted it. From each of `k3s-worker1`, `k3s-worker2`, and `k3s-worker3`, an unauthenticated HTTP request to the S3 endpoint returned 403. This confirms network reachability and an HTTP response, not authenticated access.
 
-**Not yet verified or configured:** dedicated least-privilege CNPG key, Kubernetes Secret, authenticated S3 access from a Pod, Barman Cloud CNPG-I Plugin installation/health, CNPG object-store configuration, base backup, uploaded WAL objects, scheduled backup, restore, and PITR. The PostgreSQL `ContinuousArchiving=True` condition alone is not evidence that WAL objects are arriving in Garage.
+The dedicated least-privilege key `cnpg-barman-cloud` was created and granted read/write access to bucket `cnpg-backups`. Its access and secret values were stored in Kubernetes Secret `postgres-db/garage-s3-credentials`; values are intentionally excluded from this repository. Cert-manager 1.22.0 and Barman Cloud CNPG-I plugin 0.16.0 were installed. The plugin Deployment is running in `cnpg-system`, and its client/server certificate resources report Ready=True.
+
+**Authenticated Kubernetes Pod test passed:** a short-lived AWS CLI Pod scheduled specifically on `k3s-worker1` used the Kubernetes Secret to call `http://172.16.204.1:3900`. It successfully uploaded `connectivity-test.txt` to `cnpg-backups`, downloaded it, checked the downloaded text against the expected marker, and deleted the test object. The final test emitted `S3_AUTHENTICATED_UPLOAD_READ_CONTENT_CHECK_DELETE_PASSED`. This verifies the Pod-to-Garage network path, Secret key wiring, S3 authentication, and basic object operations. It does not verify CNPG plugin-driven WAL archiving or PostgreSQL base backups.
+
+**Not yet verified or configured:** CNPG `ObjectStore` configuration, CNPG base backup, uploaded WAL objects, scheduled backup, restore, and PITR. The PostgreSQL `ContinuousArchiving=True` condition alone is not evidence that WAL objects are arriving in Garage.
 
 **Failure-domain limitation:** Garage is a single-node object store on the same physical Mac as the VMware VMs. It is suitable for learning S3-compatible backup workflows, but it is not independent disaster recovery and has no object-store node redundancy. A Mac or host-disk failure can affect both the database lab and its local backup destination. Production guidance remains a separately administered object store in an independent failure domain, with appropriate TLS, least privilege, retention/immutability, monitoring, and tested restore procedures.
 
-The CNPG operator is 1.31.0 and the PostgreSQL cluster `postgres-ha` was observed healthy at 3/3 instances, primary `postgres-ha-2`. No CNPG `Backup` or `ScheduledBackup` resources existed, and `spec.backup` was empty. Cert-manager was also confirmed absent during the plugin prerequisite check. The next steps are to install/verify prerequisites, install a plugin release explicitly compatible with CNPG 1.31.0, then configure and test the backup path without replacing or disrupting the existing PostgreSQL cluster.
+The CNPG operator is 1.31.0 and the PostgreSQL cluster `postgres-ha` was observed healthy at 3/3 instances, primary `postgres-ha-2`. No CNPG `Backup` or `ScheduledBackup` resources existed, and `spec.backup` was empty at the last inspection. Cert-manager 1.22.0 and Barman Cloud CNPG-I plugin 0.16.0 are now installed, and the authenticated S3 connectivity test from a Pod passed. The remaining work is to configure the plugin's `ObjectStore` and CNPG cluster integration, then prove WAL archiving, base backup, scheduled backup, restore, and PITR without disrupting the existing PostgreSQL cluster.
 
 See [PostgreSQL S3 object storage and Garage design](docs/postgres-s3-object-storage-minio-design.md) for the RustFS-to-Garage decision, exact deployment topology, verified tests, remaining implementation checklist, and lab-versus-production comparison.
+
+
+### 28.2 Authenticated S3 connectivity test from Kubernetes — issues and fixes (22 December 2026)
+
+This section records the actual troubleshooting sequence used to verify that a Kubernetes Pod can authenticate to Garage. The test is a prerequisite check only; it is not a CNPG backup test.
+
+**Test topology and fixed values**
+
+| Item | Verified value |
+|---|---|
+| Garage S3 endpoint | `http://172.16.204.1:3900` |
+| Region | `garage` |
+| Bucket | `cnpg-backups` |
+| Kubernetes namespace | `postgres-db` |
+| Credentials Secret | `garage-s3-credentials` |
+| Secret keys | `ACCESS_KEY_ID`, `ACCESS_SECRET_KEY` |
+| Test node | `k3s-worker1` |
+| AWS CLI image | `public.ecr.aws/aws-cli/aws-cli:latest` |
+| AWS CLI version in imported image | `2.44.7` |
+
+The test Pod reads credentials from the Kubernetes Secret using `secretKeyRef`. Secret values, key-file contents, and credential material must never be printed or committed.
+
+**Issue 1 — invalid AWS CLI image tags**
+
+The first image reference, `public.ecr.aws/aws-cli/aws-cli:2`, returned `NotFound`. The alternative `amazon/aws-cli:2` also returned `NotFound`. Kubernetes therefore reported `ErrImagePull` and `ImagePullBackOff`. These were invalid image references, not Garage or S3 authentication failures.
+
+**Fix:** use the verified image reference `public.ecr.aws/aws-cli/aws-cli:latest`. The image was pulled on the Mac and transferred to worker1's K3s containerd image store. This avoided waiting for the worker's registry pull and made the test independent of an in-Pod image download:
+
+```bash
+docker save public.ecr.aws/aws-cli/aws-cli:latest \
+  | gzip -1 \
+  | ssh k3s-worker1 \
+    'gzip -dc | sudo k3s ctr -n k8s.io images import -'
+```
+
+The imported image was confirmed in the worker's `k8s.io` containerd namespace. Because the image was imported only on worker1, the test Pod was explicitly pinned to `k3s-worker1` and used `imagePullPolicy: IfNotPresent`. Do not assume the image is available on worker2 or worker3.
+
+**Issue 2 — Pod remained in ContainerCreating**
+
+The first replacement Pod remained in `ContainerCreating` and the bounded `kubectl wait` timed out. A timeout by itself does not prove the application test failed; inspect Pod events and container state before diagnosing it. The later attempt did start the AWS CLI container and successfully reached Garage.
+
+**Issue 3 — AWS CLI image does not contain `cmp`**
+
+The first running test uploaded the object successfully; the AWS CLI returned an ETag and VersionId. The shell then stopped at:
+
+```text
+/bin/sh: line 1: cmp: command not found
+```
+
+The AWS CLI image is a minimal utility image and did not include the external `cmp` program. This was a test-script dependency failure after the upload, not an S3 failure.
+
+**Fix:** avoid assuming that general-purpose Unix utilities exist in the AWS CLI image. The corrected test uses POSIX shell built-ins (`printf`, `read`, and `test`) for the content check. The core container command is:
+
+```sh
+set -eu
+printf "CNPG Garage test\\n" > /tmp/test-object
+
+aws --endpoint-url http://172.16.204.1:3900 \
+  s3api put-object --bucket cnpg-backups \
+  --key connectivity-test.txt --body /tmp/test-object
+
+aws --endpoint-url http://172.16.204.1:3900 \
+  s3api get-object --bucket cnpg-backups \
+  --key connectivity-test.txt /tmp/downloaded-object >/dev/null
+
+IFS= read -r downloaded < /tmp/downloaded-object
+test "$downloaded" = "CNPG Garage test"
+
+aws --endpoint-url http://172.16.204.1:3900 \
+  s3api delete-object --bucket cnpg-backups \
+  --key connectivity-test.txt >/dev/null
+
+echo "S3_AUTHENTICATED_UPLOAD_READ_CONTENT_CHECK_DELETE_PASSED"
+```
+
+The Pod environment maps `AWS_ACCESS_KEY_ID` from Secret key `ACCESS_KEY_ID`, and `AWS_SECRET_ACCESS_KEY` from `ACCESS_SECRET_KEY`. It also sets `AWS_DEFAULT_REGION=garage` and `AWS_EC2_METADATA_DISABLED=true`. The Pod uses the imported image with `imagePullPolicy: IfNotPresent` and `nodeName: k3s-worker1`.
+
+**Verified result:** the corrected authenticated Pod test completed the upload, download, content comparison, and delete flow and emitted `S3_AUTHENTICATED_UPLOAD_READ_CONTENT_CHECK_DELETE_PASSED`. The temporary test object was deleted. This establishes that:
+- the Pod on worker1 can reach the Garage S3 endpoint;
+- the Kubernetes Secret contains credentials that the AWS CLI can use;
+- the Garage key has the required read/write access to `cnpg-backups`; and
+- basic authenticated S3 object operations work from a Kubernetes Pod.
+
+**What this test does not prove:** it does not prove the Barman Cloud plugin can use the credentials, that the CNPG `ObjectStore` is valid, that PostgreSQL WAL files are archived, or that a base backup/restore/PITR works. Those remain separate acceptance tests. The test also does not establish object-store HA: Garage still has one node on the same Mac as the Kubernetes VMs.
