@@ -160,7 +160,8 @@ The worker1 outage and recovery exercise passed:
 | HA-02 | Worker2 outage while hosting the primary | Not run in this VMware lab |
 | HA-03 | Planned/graceful primary switchover in this VMware lab | Not recorded in this test log |
 | HA-04 | Client reconnection through `postgres-ha-rw` after primary change | Not recorded in this test log |
-| BAK-01 | Manual physical backup completed and objects independently listed | **PASS** |\n| DR-01 | Independent off-Mac backup destination / failure domain | Pending (Garage is on the same Mac) |
+| BAK-01 | Manual physical backup completed and objects independently listed | **PASS** |
+| DR-01 | Independent off-Mac backup destination / failure domain | Pending (Garage is on the same Mac) |
 | DR-02 | Restore to a separate cluster | **PASS** |
 | DR-03 | Compare restored database and application data | **PASS** (client connectivity not tested) |
 
