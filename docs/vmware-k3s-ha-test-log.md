@@ -157,9 +157,9 @@ The worker1 outage and recovery exercise passed:
 | Test | Scenario | Status |
 |---|---|---|
 | HA-01 | Worker1 outage while hosting a replica; primary remains writable; worker recovery and replica rejoin | **PASS** |
-| HA-02 | Worker2 outage while hosting the primary | Not run in this VMware lab |
-| HA-03 | Planned/graceful primary switchover in this VMware lab | Not recorded in this test log |
-| HA-04 | Client reconnection through `postgres-ha-rw` after primary change | Not recorded in this test log |
+| HA-02 | Worker2 outage while hosting the primary | **NOT RUN** |
+| HA-03 | Controlled primary switchover from worker2 to worker3 | **PASS** |
+| HA-04 | New client reconnection and temporary read/write transaction through `postgres-ha-rw` | **PASS** |
 | BAK-01 | Manual physical backup completed and objects independently listed | **PASS** |
 | DR-01 | Independent off-Mac backup destination / failure domain | Pending (Garage is on the same Mac) |
 | DR-02 | Restore to a separate cluster | **PASS** |
@@ -167,7 +167,94 @@ The worker1 outage and recovery exercise passed:
 
 Do not infer that a test passed from a planned procedure or from results belonging to the earlier Multipass lab.
 
-## Production architecture comparison
+## HA-03 — Controlled primary switchover
+
+**Result: PASS — controlled role transition, not an unplanned node failure.**
+
+### Objective
+
+Promote a healthy standby deliberately, confirm CNPG changes the primary role and read/write endpoint, and verify the former primary becomes a standby.
+
+### Pre-test state
+
+- Kubernetes nodes: 4/4 Ready.
+- CNPG Cluster `postgres-ha`: healthy, 3/3 instances.
+- Primary: `postgres-ha-2` on `k3s-worker2`.
+- Standbys: `postgres-ha-1` on worker1 and `postgres-ha-3` on worker3.
+- Both standbys were streaming asynchronously; sent/write/flush/replay LSNs were caught up at the captured baseline.
+- WAL archiving was operating before the switchover.
+
+### Promotion command
+
+The Mac used the dedicated VMware kubeconfig. The kubeconfig points to the SSH-tunneled API endpoint at 127.0.0.1:16443; do not use the default Mac kubectl context, which is the separate kind cluster.
+
+```bash
+KCFG="$HOME/.kube/k3s-vmware.yaml"
+
+kubectl cnpg promote postgres-ha postgres-ha-3 \
+  -n postgres-db \
+  --kubeconfig "$KCFG"
+```
+
+The CNPG plugin initially logged a transient unhealthy transition and then reported that `postgres-ha-3` would be promoted. This transient message was followed by a healthy cluster; it is recorded as transition behavior, not a failed final result.
+
+### Observed result
+
+- New primary: `postgres-ha-3` on worker3.
+- Former primary `postgres-ha-2` and `postgres-ha-1` became asynchronous standbys.
+- Timeline advanced from 2 to 3.
+- Promotion time reported: `2026-12-23 05:35:54 +0000 UTC`.
+- Current LSN at verification: `0/1600E8C0`.
+- Both replicas caught up to the new primary at the sampled LSN.
+- All three PostgreSQL Pods were 2/2 Running.
+- `postgres-ha-2` recorded one restart during the transition; the cluster subsequently returned to healthy 3/3.
+
+At the transition boundary, CNPG/Barman status briefly showed a timeline-history archive event. The subsequent Barman status reported WAL archiving OK and zero waiting. A later timeline-3 WAL archival check should still be captured separately; this test does not establish sustained archival continuity.
+
+### Acceptance criteria
+
+| Check | Result |
+|---|---|
+| Requested standby promoted | PASS |
+| Timeline advanced 2 → 3 | PASS |
+| Former primary returned as standby | PASS |
+| Other standby remained/rejoined as standby | PASS |
+| Cluster healthy 3/3 after transition | PASS |
+| Both replicas caught up at sampled LSN | PASS |
+| Unplanned worker outage tested | NO — separate HA-02 |
+
+### Conclusion
+
+The planned switchover passed. This demonstrates CNPG-managed role transition and replica reconfiguration. It does not prove automatic failover after an abrupt primary-worker loss, zero RPO, or physical HA.
+
+## HA-04 — Client reconnection through the read/write Service
+
+**Result: PASS — new connection and transactional write/read verified.**
+
+Detailed reproducible procedure, secret-safe Pod manifest, permission fix, SQL checks, and troubleshooting are in [HA-04 client reconnection runbook](ha-04-client-reconnection-runbook.md).
+
+### Observed result
+
+| Field | Verified value |
+|---|---|
+| Service | `postgres-ha-rw` |
+| Service ClusterIP / port | `10.43.83.40:5432` |
+| EndpointSlice endpoint after promotion | `10.42.4.8` |
+| Connected PostgreSQL server IP | `10.42.4.8` |
+| `pg_is_in_recovery()` | `false` |
+| Database / role | `app` / `app` |
+| Password-file ownership / mode | UID 26, GID 102, mode 0600 |
+| Temporary transaction | BEGIN, CREATE TEMP TABLE, INSERT 1, SELECT row, ROLLBACK |
+
+The test used `PGHOST=postgres-ha-rw`, port 5432, database `app`, and the existing CNPG application Secret. The secret's `pgpass` entry matched host, port, database, and user. An initial attempt failed because the mounted/copied password file was not readable by the non-root PostgreSQL client. The final init-container copy corrected ownership to UID 26/GID 102 and mode 0600. No secret values were printed.
+
+The SQL transaction created a temporary table, inserted and selected one row, then rolled back. It left no persistent table or row.
+
+### Interpretation and boundary
+
+This proves a **new** client connection after the switchover was routed through the RW Service to the promoted primary and could execute a transaction. It does not test whether an already-established TCP session survives promotion; such sessions should be expected to disconnect and application clients should reconnect with retry/backoff behavior.
+
+#### Production architecture comparison
 
 A production design should place Kubernetes workers and storage across independent failure domains, use storage with documented durability and recovery characteristics, define replication policy from explicit RPO/RTO requirements, and store verified backups outside the primary cluster's failure domain. Where site recovery is required, maintain a separate region or independent recovery environment and regularly test restoration.
 
