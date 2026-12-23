@@ -123,14 +123,15 @@ All three server VMs remain on the same physical Mac. This demonstrates multi-VM
 
 ### Phase 1 — Prove PostgreSQL backup and recovery
 
-- [ ] Configure an independent backup destination, separate from the worker VM's local-path volumes and the Mac's only VM disk where practical.
-- [ ] Create and verify a PostgreSQL base backup.
-- [ ] Verify WAL archiving to the independent destination.
-- [ ] Perform a restore into a separate disposable recovery target.
-- [ ] Record recovery evidence and observed recovery time.
-- [ ] Document the current asynchronous replication limitation: a commit acknowledged by the primary may not yet have reached a standby at failure time.
+- [ ] Configure an independent off-Mac backup destination, separate from the worker VM's local-path volumes and the Mac's physical failure domain.
+- [x] Create and verify a PostgreSQL base backup (manual Barman Cloud backup completed; ID `20261223T044243`).
+- [x] Verify WAL archiving and independently list WAL objects in Garage; sustained continuity monitoring remains pending.
+- [x] Restore into a separate disposable recovery Cluster; `postgres-restore-test` reached healthy 1/1 and the application rows/timestamps matched the source.
+- [ ] Verify the first scheduled backup execution reaches `completed`.
+- [ ] Perform PITR and measure backup duration, WAL archive delay, restore duration, and observed RPO/RTO.
+- [x] Document the asynchronous replication limitation: a commit acknowledged by the primary may not yet have reached a standby at failure time.
 
-**Exit criteria:** a successful restore is demonstrated, not merely a Backup CRD or archive setting being present.
+**Exit criteria:** a successful restore is demonstrated, and the backup destination is independent of the source Mac failure domain. The restore evidence is now present; the independent destination and scheduled/PITR measurements are still outstanding, so this phase remains partial.
 
 ### Phase 2 — Back up K3s and prepare the new server VMs
 
