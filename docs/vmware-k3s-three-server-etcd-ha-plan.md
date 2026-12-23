@@ -25,7 +25,7 @@
 | RAM | 32 GiB |
 | Logical CPU | 12 |
 | VMware Fusion running VMs | 4 |
-| Host memory pressure | macOS reported 84% system-wide free-memory percentage at inventory time |
+| Host memory pressure | Initial inventory: 84% system-wide free-memory percentage; follow-up live capture: 77%; `top` showed ~3.75 GiB compressor footprint and ~20–23 MiB unused |
 | Host storage | 932 GiB filesystem capacity; available space not re-measured in this update |
 
 The macOS memory-pressure output is a point-in-time snapshot, not a capacity guarantee. Measure again while all VMs and PostgreSQL workloads are active.
@@ -42,6 +42,10 @@ VMware NAT network: `172.16.204.0/24`.
 | `k3s-worker3` | `172.16.204.136` | Worker / CNPG | ~5.2 GiB | 2 |
 
 All four nodes were `Ready` when inspected. K3s version: `v1.37.4+k3s1`. Ubuntu: 26.04.1 LTS. Each VM has a 30 GB virtual disk and a 28 GiB guest root filesystem. The last inventory showed approximately 5.2 GiB RAM configured per guest. Across four VMs, this is 8 vCPU, approximately 20.8 GiB guest RAM, and 120 GB nominal virtual disk. The 8-vCPU allocation is about 67% of the host's 12 logical CPUs; guest RAM allocation is about 65% of the host's 32 GiB. Available host disk was not re-measured in this update.
+
+### Follow-up live host / Docker capacity observation (22 December 2026, 23:14 CST)
+
+A later read-only snapshot with four VMware VMs, Docker Desktop, Garage, three kind containers, the three-instance source database, and the one-instance restore cluster active is documented in [Mac, VMware, Docker, and K3s Resource Sizing Snapshot](mac-vmware-docker-resource-sizing.md). Key observations: Docker containers used ~1.91 GiB; Garage used ~21 MiB; Docker container CPU samples varied, with the kind control-plane the largest consumer; macOS CPU idle was ~85.8% in two samples; swap used was 3,230.25 MiB of 4,096 MiB (~78.9%); guest available RAM was 3.6–4.2 GiB and guest load averages were low. Because swap usage is substantial and no sustained swap trend or full Docker Linux VM memory figure was captured, the six-VM expansion remains gated. These figures are snapshots, not a sustained benchmark or additive host-memory accounting.
 
 ### Datastore
 
@@ -115,7 +119,7 @@ All three server VMs remain on the same physical Mac. This demonstrates multi-VM
 - [ ] Confirm the exact K3s service arguments and datastore mode without exposing tokens.
 - [ ] Record node labels, taints, pod placement, system workloads, StorageClasses, PVCs, and PVs.
 - [ ] Record CNPG primary, replica status, replication mode, PVC bindings, and current database test evidence.
-- [ ] Measure host memory pressure and CPU while the full lab is active.
+- [x] Capture an initial live host CPU/memory, Docker container, VMware process, and guest-resource snapshot with the four VMware VMs and current database workloads active; follow-up swap trend and sustained-load measurements remain pending.
 - [ ] Confirm VMware snapshots/backups are available as an additional VM recovery aid (not a substitute for database backup).
 - [ ] Confirm stable IP allocation and unique hostnames for the two new servers.
 
