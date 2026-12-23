@@ -1,197 +1,186 @@
-# PostgreSQL Backups: S3 Object Storage and Local Mac MinIO Option
+# PostgreSQL Backups: S3 Object Storage with Garage on the Mac
 
-**Status:** Design documented; not deployed or tested  
-**Last updated:** 21 December 2026  
+**Status:** Garage deployed and S3 API smoke-tested; CNPG/Barman integration and restore not yet implemented  
+**Last updated:** 22 December 2026  
 **Current lab:** VMware Fusion on one Intel MacBook Pro, K3s `v1.37.4+k3s1`, CloudNativePG operator `1.31.0`, PostgreSQL cluster `postgres-ha` (3 instances)
 
-> This document describes the backup destination design. It does not claim that a backup, MinIO server, S3 bucket, Barman plugin, or restore test has been configured.
+> This document separates verified lab implementation from remaining work and production guidance. A working S3 endpoint does not mean PostgreSQL backups or disaster recovery are complete.
 
 ## 1. Why PostgreSQL needs object storage
 
-The current PostgreSQL cluster is healthy and has three instances, but the backup inventory returned no `Backup` resources, no `ScheduledBackup` resources, and no backup configuration in `Cluster/postgres-ha`.
+The PostgreSQL cluster has three instances, but the backup inventory found no CNPG `Backup` or `ScheduledBackup` resources and no backup configuration in `Cluster/postgres-ha`. The three 5 GiB `local-path` PVCs are node-local database working storage, not an independent backup destination.
 
-The three database PVCs are 5 GiB each, use the `local-path` StorageClass, and are node-local. Their PV reclaim policy is `Delete`. These volumes are database working storage, not an independent backup destination.
+Streaming replication protects availability against some instance failures. It is not a backup: accidental deletion, logical corruption, or unwanted changes can be replicated to standbys. A recoverable design needs a base backup, continuous WAL archiving, object storage, protected credentials, and a demonstrated restore.
 
-Streaming replication protects availability against some instance failures. It is not a backup: accidental deletion, logical corruption, or unwanted changes can be replicated to the standbys. A separate backup copy is needed to recover from those events.
+## 2. Object-store selection and RustFS-to-Garage change
 
-For physical PostgreSQL backup and point-in-time recovery (PITR), the design needs:
+### 2.1 RustFS attempt — removed
 
-1. **Base backup** — a consistent physical copy of the PostgreSQL data directory.
-2. **WAL archive** — continuous archiving of PostgreSQL Write-Ahead Log segments generated after and around the base backup.
-3. **Object storage** — a durable destination accessible from the Kubernetes Pods for both base-backup objects and WAL objects.
-4. **Credentials** — least-privilege credentials supplied to the backup integration through Kubernetes Secrets, never committed to Git.
-5. **Restore test** — restore into a separate disposable PostgreSQL cluster and verify data and recovery behavior.
+RustFS 1.1.0 was built from source on the Intel Mac and launched against a local data directory. It never reached a healthy state. Its readiness output reported `ready:false`, degraded storage/IAM, unavailable pool metadata, and no read or write quorum. Logs repeatedly reported `formats_total: 2`, `formats_present: 0`, `required_votes: 2`, disk-not-found/unformatted-disk errors, and erasure read-quorum failures.
 
-A successful backup job alone is not proof of recoverability. The project exit criterion is a successful restore, followed by a PITR exercise and recorded recovery time.
+The RustFS process was stopped. On 22 December 2026, the complete `~/rustfs` directory (approximately 10 GiB, including source/build output, data, logs, and local credentials) was removed. A follow-up check confirmed no RustFS process and no listeners on TCP ports 9000/9001.
 
-## 2. What S3-compatible object storage provides
+**Outcome:** RustFS is not part of the current lab deployment. Do not describe its backup integration as implemented.
 
-Amazon S3 is an object-storage service accessed through an HTTP API. Applications store objects in buckets and address them using object keys. The backup integration does not require the destination to be AWS S3 specifically if it supports the S3 API features that the Barman tooling uses.
+### 2.2 Selected implementation — Garage v2.6.0 in Docker
 
-For this lab, an S3-compatible service gives CloudNativePG/Barman a destination for:
-- PostgreSQL base-backup data;
-- archived WAL segments;
-- backup metadata needed to identify and restore a backup.
+Garage was selected to avoid another lengthy source build and to provide an S3-compatible endpoint using the already-running Docker Desktop engine.
 
-The Kubernetes cluster must be able to reach the object-storage endpoint over the VMware NAT network. An endpoint that is only reachable as `localhost` on the Mac will not work from a PostgreSQL Pod.
+| Setting | Verified lab value |
+|---|---|
+| Docker Engine | 29.8.2 |
+| Image | `dxflrs/garage:v2.6.0` |
+| Container | `garage-s3` |
+| Container mode | Detached; restart policy `unless-stopped` |
+| Mac VMware-facing address | `172.16.204.1` |
+| S3 API endpoint | `http://172.16.204.1:3900` |
+| S3 region | `garage` |
+| Bucket | `cnpg-backups` |
+| Admin API bind | `127.0.0.1:3903` on the Mac only |
+| RPC port | `3901` inside the container |
+| Persistent metadata | `~/garage-s3/meta` |
+| Persistent object data | `~/garage-s3/data` |
+| Configuration | `~/garage-s3/garage.toml` |
+| Private environment file | `~/garage-s3/.env` |
 
-## 3. Destination options
+The container mounts the configuration read-only and persists Garage metadata and object data through the two host bind mounts. The configuration uses SQLite metadata and `replication_factor = 1`. Garage initialized a single-node layout with one healthy node and created the default access key and bucket `cnpg-backups`.
 
-| Option | What it is | Advantages | Limitations |
-|---|---|---|---|
-| Amazon S3 | Managed cloud object storage | Separate physical failure domain; durable managed service; realistic production-like destination | Requires AWS account, permissions, network access, and potentially charges |
-| MinIO on the Mac | Local S3-compatible object store hosted on the Mac | No cloud bucket required; useful for learning S3 APIs, buckets, credentials, uploads, WAL archive, and restore workflows | Shares the Mac's physical failure domain with the VMs; not independent DR |
-| Another S3-compatible service | Self-hosted or hosted object storage | Can provide an endpoint outside the Mac | Compatibility, support, durability, and operational responsibility vary by product |
+The environment file and Garage configuration are private local files. **Do not commit them, print their contents, paste credentials into chat, or use the default access key as the final CNPG workload identity.** A separate least-privilege key should be created for the backup workload and stored in a Kubernetes Secret.
 
-### 3.1 Proposed local topology
+### 2.3 Why Garage instead of MinIO
 
-The proposed local learning topology is:
+MinIO Community Edition's repository/lifecycle status made it a poor default for a new lab build. Garage provided a pinned Docker image and an uncomplicated single-node S3-compatible learning endpoint. This is a lab implementation decision, not a claim that Garage is equivalent to managed S3 in durability, support, or failure isolation. Re-check the selected Garage release's documentation and compatibility before upgrades.
+
+## 3. Network topology and verified connectivity
+
+The Mac's VMware-facing address `172.16.204.1` is the address published for the Garage S3 API. The three K3s workers are:
+
+- `k3s-worker1`: `172.16.204.134`
+- `k3s-worker2`: `172.16.204.135`
+- `k3s-worker3`: `172.16.204.136`
+
+The endpoint must be reachable from PostgreSQL Pods; `localhost` inside a Pod would refer to that Pod, not the Mac.
+
+**Verified 22 December 2026:**
+
+1. Garage started and logged that the S3 API was listening on `[::]:3900` and the Admin API on `[::]:3903`.
+2. The Mac showed Docker's published listener on `172.16.204.1:3900`; the admin listener was bound to `127.0.0.1:3903`.
+3. From each of the three workers, an unauthenticated HTTP request to `http://172.16.204.1:3900` returned HTTP 403. This is an expected unauthenticated response and confirms network reachability plus an HTTP response. It does **not** prove that credentials work from the workers or from a PostgreSQL Pod.
+4. On the Mac, AWS CLI 1.36.27 listed `cnpg-backups`, uploaded `garage-connectivity-test.txt`, downloaded it, passed a byte-for-byte `cmp`, and deleted the test object. The test completed successfully.
+
+### 3.1 Lab topology
 
 ```text
 Intel MacBook Pro
 |
-+-- VMware Fusion NAT network (172.16.204.0/24)
-|   |
-|   +-- K3s server: 172.16.204.133
-|   +-- K3s worker1: 172.16.204.134
-|   +-- K3s worker2: 172.16.204.135
-|   +-- K3s worker3: 172.16.204.136
-|       |
-|       +-- CloudNativePG postgres-ha (3 instances)
-|           |
-|           +-- Barman Cloud Plugin
-|               |
-|               +-- S3-compatible endpoint on the Mac
++-- Docker Desktop / Garage v2.6.0
+|   +-- S3 API: 172.16.204.1:3900
+|   +-- Admin API: 127.0.0.1:3903 (Mac loopback only)
+|   +-- Persistent metadata: ~/garage-s3/meta
+|   +-- Persistent objects:  ~/garage-s3/data
+|   +-- Bucket: cnpg-backups
 |
-+-- Local object-store service (candidate: MinIO-compatible)
-    |
-    +-- Bucket: postgres-backups
-        +-- base backups
-        +-- WAL archive
++-- VMware Fusion network: 172.16.204.0/24
+    +-- K3s server:  172.16.204.133
+    +-- worker1:    172.16.204.134
+    +-- worker2:    172.16.204.135
+    +-- worker3:    172.16.204.136
+        +-- CNPG postgres-ha (3 PostgreSQL instances)
+            +-- Planned Barman Cloud CNPG-I Plugin
+                +-- Garage S3 endpoint
 ```
 
-The actual Mac-side address reachable from the VMware NAT network has **not yet been verified**. Do not assume `localhost`, `127.0.0.1`, or an unverified gateway address. Before configuring CNPG, identify the Mac's host-side VMware NAT address, confirm routing from a worker/Pod, and test the S3 API endpoint from inside the cluster.
+## 4. CloudNativePG and Barman Cloud integration
 
-### 3.2 MinIO option — important project status caveat
+The installed operator image is `ghcr.io/cloudnative-pg/cloudnative-pg:1.31.0`. CNPG 1.31 is the last minor release with the built-in native `barmanObjectStore` integration; that native integration is removed starting in 1.32. The forward-looking design is to use the Barman Cloud CNPG-I Plugin release explicitly documented as compatible with the installed operator. Do not upgrade CNPG or switch backup APIs as part of the initial object-store setup.
 
-MinIO is an S3-compatible object-storage implementation and has historically been used for local development and S3 API testing. However, the original `minio/minio` Community Edition GitHub repository was archived on 25 April 2026 and is read-only. MinIO's current project information says the Community Edition is source-only; the old prebuilt community binaries are legacy and are no longer maintained. The project lists AIStor Free as an alternative.
+**Current verified baseline from 22 December 2026:**
 
-Therefore:
+- CNPG operator deployment: `cnpg-controller-manager`, 1/1 available, image 1.31.0.
+- Cluster: `postgres-ha` in namespace `postgres-db`.
+- PostgreSQL instances: 3/3 healthy; primary at inspection: `postgres-ha-2`.
+- PVCs: three 5 GiB `local-path` claims.
+- `Backup` resources: none.
+- `ScheduledBackup` resources: none.
+- `postgres-ha.spec.backup`: empty.
+- Backup and ScheduledBackup CRDs: present.
+- Cert-manager namespace, deployments, and CRDs: absent during prerequisite inspection.
+- No Barman Cloud plugin has been installed or registered yet.
 
-- MinIO is documented here as the requested **local S3-learning option**, not as an automatically approved production dependency.
-- Do not blindly pull an unpinned `latest` image or rely on old setup tutorials.
-- If we use a legacy Community Edition container for a disposable lab exercise, pin the exact image/version, understand that it is unmaintained, keep it off the public internet, and do not store the only copy of important data there.
-- The old Community Edition web console may not be available in legacy builds; bucket and credential administration may require the MinIO Client (`mc`) or S3 API tooling.
-- Before deployment, decide whether to use a suitable supported MinIO distribution (including checking its current terms) or another actively maintained S3-compatible implementation. The Barman Cloud Plugin documentation for the selected version must be checked for compatibility.
+The cluster status previously reported `ContinuousArchiving=True` with a message that continuous archiving was working. This condition is not evidence that WAL objects have been uploaded to Garage. Actual object listing and restore evidence are required.
 
-A local MinIO server on one Mac is a single-node development endpoint. Multiple containers on that same Mac do not create an independent physical failure domain.
+## 5. Remaining implementation plan
 
-## 4. CloudNativePG version and backup integration
+Perform one verified stage at a time. Do not modify PostgreSQL PVCs, replace the existing cluster, or claim backup completion based only on configuration.
 
-The installed operator image was observed as:
-
-```text
-ghcr.io/cloudnative-pg/cloudnative-pg:1.31.0
-```
-
-The installed CRDs expose the native `barmanObjectStore` backup method. This matters because CloudNativePG 1.31 is the last minor release that includes the built-in native Barman Cloud integration. Native `spec.backup.barmanObjectStore` support is removed starting in CloudNativePG 1.32.0. The native integration has been deprecated in favor of the **Barman Cloud CNPG-I Plugin**.
-
-**Design decision:** use the Barman Cloud Plugin for the forward-looking implementation rather than building a new long-lived configuration around the deprecated native integration. Before applying manifests, select a plugin release explicitly documented as compatible with the installed CNPG 1.31.0 operator and review its installation and upgrade guidance. Do not upgrade the operator or change the backup API as part of this initial destination setup.
-
-The plugin provides physical online backups, WAL archiving and restore, full-cluster recovery, and PITR. It uses an object-store configuration resource and a plugin-based Cluster configuration. The exact manifest and credential fields must come from the selected plugin version's official documentation; do not copy a configuration for a different plugin release.
-
-The current CRD inspection is evidence only of the native API fields available in CNPG 1.31.0. It does not mean that backup storage or the plugin has been configured.
-
-## 5. Network and security requirements
-
-Before connecting CNPG to a local object store:
-
-- The object-store service must listen on a Mac interface reachable from the VMware NAT subnet, not only on loopback.
-- Confirm the exact Mac-side NAT address and TCP port from the guest network.
-- Restrict inbound access to the VMware lab subnet or the specific lab VMs. Do not expose the S3 API or administration interface to the public internet.
-- Use a dedicated bucket such as `postgres-backups` and a dedicated access identity for the PostgreSQL backup workload.
-- Grant only the bucket/object operations required by the selected Barman plugin. Avoid using the object-store root/admin credentials in Kubernetes.
-- Store access and secret keys in a Kubernetes Secret. Never put credentials in Git, command output, screenshots, or this document.
-- Use TLS where practical. If a private lab uses HTTP temporarily, explicitly record that as a lab-only limitation and never reuse that configuration for production.
-- Protect the Mac with disk encryption and access controls. Keep the MinIO/object-store data directory outside ephemeral container storage.
-- Ensure the Mac does not sleep or disconnect from the network during scheduled backups and WAL archiving.
-- Monitor disk capacity. Object storage on the Mac consumes the same physical disk capacity as VMware VM disks and macOS.
-- Keep a second copy on a separate physical device or cloud destination if the data must survive Mac loss.
-
-## 6. Backup and recovery workflow
-
-The implementation will be performed in small verified stages:
-
-1. Select the object-store implementation and pin its supported version/distribution.
-2. Create a persistent data directory on the Mac and start the local object-store service.
-3. Create the dedicated bucket and least-privilege access credentials.
-4. Verify S3 API connectivity from the K3s network and, preferably, from a test Pod.
-5. Install a CNPG-compatible Barman Cloud Plugin release.
-6. Create the plugin's object-store resource and Kubernetes Secret without exposing credentials.
-7. Configure the PostgreSQL Cluster to use the plugin and enable WAL archiving according to the plugin's version-specific documentation.
-8. Verify WAL objects arrive in the bucket.
-9. Trigger an on-demand base backup and verify the CNPG Backup resource reports success and the expected objects exist.
-10. Configure a scheduled backup only after the on-demand backup and archive path are verified.
-11. Restore into a separate disposable PostgreSQL cluster; do not overwrite the existing `postgres-ha` cluster.
-12. Verify restored data, perform a PITR test, and record actual recovery time and any data-loss window.
+1. Install and verify cert-manager if required by the selected plugin release.
+2. Install a Barman Cloud CNPG-I Plugin release documented as compatible with CNPG 1.31.0; verify its deployment/pods and plugin registration.
+3. Create a dedicated Garage access key with only the bucket/object permissions required by the plugin. Do not use the default Garage key for the workload.
+4. Create a Kubernetes Secret in the appropriate namespace without exposing its values.
+5. Create the plugin's object-store configuration using the exact schema for the selected plugin version. Configure endpoint `http://172.16.204.1:3900`, bucket `cnpg-backups`, and region `garage` as appropriate to that schema.
+6. Test authenticated S3 access from a Kubernetes Pod before changing the PostgreSQL cluster.
+7. Configure `postgres-ha` for the plugin and WAL archiving using version-specific official documentation.
+8. Generate WAL activity and verify actual WAL objects appear in Garage; check archive continuity and errors.
+9. Trigger a manual base backup. Verify the CNPG Backup resource reports success and expected backup objects exist.
+10. Configure a ScheduledBackup only after manual backup and WAL upload are verified.
+11. Restore into a separate disposable PostgreSQL Cluster; do not overwrite `postgres-ha`.
+12. Perform PITR between known marker transactions and record recovery time, recovery point, and observed RPO/RTO.
 
 ### Completion checklist
 
-- [ ] Object-store product/distribution and exact version selected.
-- [ ] Mac persistent data directory selected and disk capacity checked.
-- [ ] Mac-side VMware NAT address identified.
-- [ ] S3 API reachable from a test Pod.
-- [ ] Dedicated bucket created.
-- [ ] Least-privilege access identity created.
-- [ ] Credentials stored in a Kubernetes Secret.
-- [ ] Compatible Barman Cloud Plugin installed.
-- [ ] CNPG object-store configuration applied.
-- [ ] WAL archiving verified by observing uploaded WAL objects.
-- [ ] On-demand base backup completed successfully.
+- [x] RustFS attempt stopped and removed; old ports 9000/9001 confirmed free.
+- [x] Garage v2.6.0 Docker container deployed.
+- [x] Garage metadata and object data persisted on host bind mounts.
+- [x] Garage single-node layout and `cnpg-backups` bucket created.
+- [x] Mac AWS CLI bucket listing and upload/download/content comparison/delete test passed.
+- [x] S3 endpoint returned HTTP 403 from all three workers when queried without credentials.
+- [ ] Dedicated least-privilege CNPG key created.
+- [ ] Authenticated S3 access tested from a Kubernetes Pod.
+- [ ] Cert-manager installed and healthy (if required by selected plugin).
+- [ ] Compatible Barman Cloud Plugin installed and healthy.
+- [ ] Kubernetes Secret and plugin object-store configuration created.
+- [ ] CNPG cluster configured for plugin-based backup and WAL archiving.
+- [ ] Actual WAL objects observed in Garage.
+- [ ] Manual base backup completed and verified.
 - [ ] Scheduled backup configured and observed.
 - [ ] Restore into a separate disposable cluster completed.
 - [ ] PITR test completed.
-- [ ] RPO/RTO observations and limitations documented.
-- [ ] Second copy outside the Mac failure domain evaluated.
+- [ ] RPO/RTO observations recorded.
+- [ ] Independent off-Mac backup copy evaluated.
 
-No item should be marked complete until its command output or other verification evidence is recorded.
+No unchecked item should be marked complete without command output or other verification evidence.
+
+## 6. Security and operational notes
+
+- Keep `~/garage-s3/.env` and `garage.toml` private; do not commit credentials or print them in terminal transcripts.
+- Use a dedicated bucket-scoped key for CNPG. Keep administrative credentials separate.
+- The S3 endpoint currently uses HTTP on a private VMware lab network. Treat this as lab-only; use TLS and appropriate network controls in production.
+- The Garage admin API is bound to Mac loopback and should not be published to the VMware subnet or public internet.
+- Monitor Mac disk capacity; object data consumes the same physical disk as macOS and VMware VM disks.
+- Keep the Mac awake and the Docker service running while WAL archiving or scheduled backups are expected.
+- Protect the Mac and its storage. A Docker volume/bind mount is persistent across container recreation, but it is not a second copy or a backup of itself.
+- Do not expose the Garage endpoint or admin interface to the public internet.
 
 ## 7. Lab versus production
 
-| Concern | This lab with local object storage on the Mac | Production guidance |
+| Concern | Current lab | Production guidance |
 |---|---|---|
-| Backup destination | S3-compatible service hosted on the same Mac | Managed S3 or independently operated object storage |
+| Object store | Single Garage v2.6.0 node in Docker on the Mac | Managed S3 or independently operated object storage |
+| Replication | Garage replication factor 1 | Provider durability or a designed multi-node/multi-site policy |
 | Failure domain | Same physical Mac as K3s and PostgreSQL VMs | Separate account/project and independent infrastructure/site |
-| Durability | Depends on the Mac disk and local backup/replication strategy | Provider durability, versioning, retention, immutability, and tested recovery |
-| Credentials | Kubernetes Secret with a dedicated local object-store identity | Workload identity or managed secret integration and least privilege |
-| Network | Private VMware NAT network | Private endpoints/network controls and TLS |
-| DR | Useful for restore practice, but lost with the Mac | Copy backups/WAL to an independent failure domain and test a separate recovery environment |
+| Network | Private VMware NAT; HTTP for lab testing | Private endpoints/network controls and TLS |
+| Credentials | Local Garage env file; Kubernetes Secret not yet created | Workload identity/managed secret integration and least privilege |
+| Recovery | Not tested yet | Restore drills, PITR, retention/immutability, monitoring, and documented RPO/RTO |
 
-**Important:** local object storage improves separation from Kubernetes PVCs and VM-local storage, but it does not make the current single-Mac lab a disaster-recovery solution. A Mac failure can destroy both the running cluster and its local backup destination.
+**Important:** local object storage separates backup objects from the PostgreSQL PVCs, but does not make this single-Mac environment disaster-recovery ready. A Mac or host-disk failure can affect the Kubernetes lab and its Garage backup destination together.
 
-## 8. Current verified baseline
-
-As of the backup inventory performed on 21 December 2026:
-
-- CNPG operator: `1.31.0`.
-- PostgreSQL Cluster: `postgres-ha`, healthy, 3/3 instances Ready.
-- Current primary at inspection: `postgres-ha-2`.
-- PVCs: three 5 GiB RWO claims using `local-path`.
-- PV reclaim policy: `Delete`.
-- Existing CNPG Backup resources: none.
-- ScheduledBackup resources: none.
-- `Cluster/postgres-ha.spec.backup`: empty.
-- Backup and ScheduledBackup CRDs: present.
-- WAL archiving had previously been observed enabled, but no independent base backup or successful restore has been demonstrated.
-- No local S3-compatible server or AWS S3 bucket has yet been configured.
-
-These are lab observations, not production capabilities.
-
-## 9. Official references
+## 8. Official references
 
 - [CloudNativePG 1.31 backup documentation](https://cloudnative-pg.io/docs/1.31/backup/)
 - [CloudNativePG current backup documentation and native Barman deprecation notice](https://cloudnative-pg.io/documentation/current/backup/)
 - [Barman Cloud CNPG-I Plugin documentation](https://cloudnative-pg.io/plugin-barman-cloud/docs/intro/)
 - [Barman Cloud Plugin object-store providers](https://cloudnative-pg.io/plugin-barman-cloud/docs/object_stores/)
-- [MinIO Community Edition repository status](https://github.com/minio/minio)
-- [MinIO current project and distribution information](https://charts.min.io/)
+- [Garage documentation](https://garagehq.deuxfleurs.fr/documentation/)
+- [Garage quick start](https://garagehq.deuxfleurs.fr/documentation/quick-start/)
+- [Garage Docker image](https://hub.docker.com/r/dxflrs/garage)
+- [Docker documentation](https://docs.docker.com/)
