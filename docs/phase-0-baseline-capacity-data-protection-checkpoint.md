@@ -11,7 +11,7 @@ This document records observed Phase 0 evidence. It does not convert planned cap
 
 Phase 0 establishes the live cluster state, recoverability evidence, storage failure boundary, and host capacity before considering a disruptive primary-worker outage.
 
-The Phase 0 exit gate is not yet met. A one-time scheduled-backup execution, isolated physical restore, and timestamp-targeted PITR have completed and been verified. Independent off-host DR remains untested. The cluster/backup state must be refreshed immediately before any disruptive test. Explicit user approval for HA-02 is a separate requirement.
+The Phase 0 exit gate is not yet met. A one-time ScheduledBackup execution, isolated physical restore, and timestamp-targeted PITR have completed and been verified. WAL continuity remains partial, no recurring ScheduledBackup is installed, and independent off-host DR remains untested. The cluster/backup state must be refreshed immediately before any disruptive test. Explicit user approval for HA-02 is a separate requirement.
 
 ## 2. Checkpoint 1 — Kubernetes and CNPG baseline
 
@@ -220,12 +220,13 @@ The PVs use `.spec.local.path`, not a shared network filesystem. The source Post
 | Manual physical backup | PASS | Retain backup evidence |
 | Isolated restore | PASS (separate restore runbook) | Keep restore evidence; decide whether restore cluster remains running |
 | Garage health and S3 object listing | PASS | Same-Mac, single-node limitation remains |
-| WAL archive objects | PARTIAL | Verify sustained continuity and use in PITR |
+| WAL archive objects / continuity | PARTIAL / NOT ACCEPTED | Selected objects and one PITR target are verified; demonstrate continuity across a defined interval and validate recovery using that interval |
 | PVC/PV node affinity | PASS | Preserve all source PVCs |
 | Host capacity snapshot | PASS at captured interval | Recheck before disruptive test or adding VMs |
-| Scheduled-backup execution | PASS | One-time scheduled run created a Completed Backup CR; temporary schedule removed. One-time scheduled run created a Completed Backup CR; PITR subsequently passed in a separate isolated Cluster |
-| PITR | PASS | Before/after marker boundary verified in isolated recovery Cluster `postgres-pitr-test` |
-| Independent off-Mac DR | NOT RUN | Requires a separate failure domain |
+| Scheduled-backup execution | PASS (one-time) | Backup `postgres-ha-daily-20261223115800`, ID `20261223T115801`, reached Completed; temporary schedule removed. No recurring ScheduledBackup is installed. |
+| PITR-01 | PASS | Target `2026-12-23T12:11:45Z`; before-target marker present and after-target marker absent in isolated Cluster `postgres-pitr-test` |
+| RPO/RTO measurement | NOT RUN | Record timestamps and measured data-loss/recovery duration; no defensible values exist yet |
+| Independent off-Mac DR | NOT RUN | Requires a separate failure domain and restore test |
 
 ### HA-02 remains blocked
 
