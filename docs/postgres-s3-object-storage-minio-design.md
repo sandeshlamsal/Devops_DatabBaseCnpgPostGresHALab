@@ -217,7 +217,7 @@ Perform one verified stage at a time. Do not modify PostgreSQL PVCs, replace the
 
 No unchecked item should be marked complete without command output or other verification evidence.
 
-## 8. Security and operational notes
+## 7. Security and operational notes
 
 - Keep `~/garage-s3/.env` and `garage.toml` private; do not commit credentials or print them in terminal transcripts.
 - Use a dedicated bucket-scoped key for CNPG. Keep administrative credentials separate.
@@ -228,7 +228,7 @@ No unchecked item should be marked complete without command output or other veri
 - Protect the Mac and its storage. A Docker volume/bind mount is persistent across container recreation, but it is not a second copy or a backup of itself.
 - Do not expose the Garage endpoint or admin interface to the public internet.
 
-## 9. Lab versus production
+## 8. Lab versus production
 
 | Concern | Current lab | Production guidance |
 |---|---|---|
@@ -241,7 +241,7 @@ No unchecked item should be marked complete without command output or other veri
 
 **Important:** local object storage separates backup objects from the PostgreSQL PVCs, but does not make this single-Mac environment disaster-recovery ready. A Mac or host-disk failure can affect the Kubernetes lab and its Garage backup destination together.
 
-## 10. Official references
+## 9. Official references
 
 - [CloudNativePG 1.31 backup documentation](https://cloudnative-pg.io/docs/1.31/backup/)
 - [CloudNativePG current backup documentation and native Barman deprecation notice](https://cloudnative-pg.io/documentation/current/backup/)
