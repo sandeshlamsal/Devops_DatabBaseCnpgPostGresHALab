@@ -4,11 +4,11 @@
 **Last updated:** 23 December 2026  
 **Current lab:** VMware Fusion on one Intel MacBook Pro, K3s `v1.37.4+k3s1`, CloudNativePG operator `1.31.0`, PostgreSQL cluster `postgres-ha` (3 instances)
 
- > This document separates verified lab implementation from remaining work and production guidance. A working S3 endpoint or WAL object does not mean PostgreSQL base backup or disaster recovery is complete. The detailed execution timeline and command-by-command evidence are maintained in [the Garage + Barman Cloud implementation log](postgres-garage-barman-cloud-implementation-log.md).
+> This document separates verified lab implementation from remaining work and production guidance. A working S3 endpoint or WAL object does not mean PostgreSQL base backup or disaster recovery is complete. The detailed execution timeline and command-by-command evidence are maintained in [the Garage + Barman Cloud implementation log](postgres-garage-barman-cloud-implementation-log.md).
 
 ## 1. Why PostgreSQL needs object storage
 
-The PostgreSQL cluster has three instances, but the backup inventory found no CNPG `Backup` or `ScheduledBackup` resources and no backup configuration in `Cluster/postgres-ha`. The three 5 GiB `local-path` PVCs are node-local database working storage, not an independent backup destination.
+The PostgreSQL cluster has three instances. The Barman Cloud plugin is now configured for WAL archiving, and one WAL object has been independently verified in Garage. The first manual plugin-based `Backup` resource has been created and initially reported `started`; completion and base-backup object verification are still pending. No `ScheduledBackup`, restore, or PITR test has yet been completed. The three 5 GiB `local-path` PVCs are node-local database working storage, not an independent backup destination.
 
 Streaming replication protects availability against some instance failures. It is not a backup: accidental deletion, logical corruption, or unwanted changes can be replicated to standbys. A recoverable design needs a base backup, continuous WAL archiving, object storage, protected credentials, and a demonstrated restore.
 
