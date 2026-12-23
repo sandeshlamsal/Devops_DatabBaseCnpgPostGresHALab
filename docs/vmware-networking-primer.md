@@ -684,7 +684,30 @@ Option meanings:
 - `-r capture.pcap`: read a previously saved capture.
 - `timeout 20`: bound the capture duration to 20 seconds (Linux guest command).
 
-### 14.4 VRRP baseline capture — started, completion not yet recorded
+### 14.4 VRRP baseline capture — completed 23 December 2026
+
+Command issued from the Mac to capture on master:
+
+```bash
+ssh -tt sandesh@172.16.204.133 \\
+  'sudo timeout 20 tcpdump -ni ens33 "ip proto 112"'
+```
+
+Actual startup and completion output supplied:
+
+```text
+tcpdump: verbose output suppressed, use -v[v]... for full protocol decode
+listening on ens33, link-type EN10MB (Ethernet), snapshot length 262144 bytes
+
+0 packets captured
+0 packets received by filter
+0 packets dropped by kernel
+Connection to 172.16.204.133 closed.
+```
+
+Result: the capture attached to `ens33` and completed its 20-second timeout. No IPv4 IP-protocol-112 packets were observed during this interval, and tcpdump reported no packets dropped by the capture process.
+
+Interpretation: this is a **passive baseline**, not a VRRP forwarding test. Keepalived is not installed/configured and no VRRP advertisements were being generated. Therefore, zero packets are expected and do not show that VMware VMnet8 blocks VRRP. A later controlled test must generate known protocol-112 traffic and capture simultaneously at sender and receiver before drawing a forwarding conclusion. Do not assign the candidate VIP or enable Keepalived ownership as part of passive discovery.
 
 Command issued from the Mac to capture on master:
 
