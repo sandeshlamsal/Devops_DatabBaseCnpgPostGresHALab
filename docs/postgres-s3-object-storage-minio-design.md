@@ -1,10 +1,10 @@
 # PostgreSQL Backups: S3 Object Storage with Garage on the Mac
 
-**Status:** Garage deployed and S3 API smoke-tested; CNPG/Barman integration and restore not yet implemented  
-**Last updated:** 22 December 2026  
+**Status:** Garage and Barman Cloud plugin integrated; WAL archive independently verified; first manual base backup started, completion pending  
+**Last updated:** 23 December 2026  
 **Current lab:** VMware Fusion on one Intel MacBook Pro, K3s `v1.37.4+k3s1`, CloudNativePG operator `1.31.0`, PostgreSQL cluster `postgres-ha` (3 instances)
 
-> This document separates verified lab implementation from remaining work and production guidance. A working S3 endpoint does not mean PostgreSQL backups or disaster recovery are complete.
+ > This document separates verified lab implementation from remaining work and production guidance. A working S3 endpoint or WAL object does not mean PostgreSQL base backup or disaster recovery is complete. The detailed execution timeline and command-by-command evidence are maintained in [the Garage + Barman Cloud implementation log](postgres-garage-barman-cloud-implementation-log.md).
 
 ## 1. Why PostgreSQL needs object storage
 
@@ -92,23 +92,45 @@ Intel MacBook Pro
 
 ## 4. CloudNativePG and Barman Cloud integration
 
-The installed operator image is `ghcr.io/cloudnative-pg/cloudnative-pg:1.31.0`. CNPG 1.31 is the last minor release with the built-in native `barmanObjectStore` integration; that native integration is removed starting in 1.32. The forward-looking design is to use the Barman Cloud CNPG-I Plugin release explicitly documented as compatible with the installed operator. Do not upgrade CNPG or switch backup APIs as part of the initial object-store setup.
+The installed CloudNativePG operator is 1.31.0. The lab uses the Barman Cloud CNPG-I Plugin v0.16.0 rather than the legacy built-in `barmanObjectStore` backup method.
 
-**Current verified baseline from 22 December 2026:**
+**Verified on 23 December 2026:**
 
-- CNPG operator deployment: `cnpg-controller-manager`, 1/1 available, image 1.31.0.
-- Cluster: `postgres-ha` in namespace `postgres-db`.
-- PostgreSQL instances: 3/3 healthy; primary at inspection: `postgres-ha-2`.
-- PVCs: three 5 GiB `local-path` claims.
-- `Backup` resources: none.
-- `ScheduledBackup` resources: none.
-- `postgres-ha.spec.backup`: empty.
-- Backup and ScheduledBackup CRDs: present.
-- Cert-manager namespace, deployments, and CRDs: absent during prerequisite inspection.
-- No Barman Cloud plugin has been installed or registered yet.
+- Barman Cloud plugin deployment `barman-cloud` in `cnpg-system`: ready 1/1.
+- Plugin Service: `barman-cloud`, ClusterIP `10.43.49.68:9090`.
+- cert-manager 1.22.0 is installed; plugin Issuer and client/server certificates were observed Ready.
+- Plugin CRD `objectstores.barmancloud.cnpg.io` is present.
+- Plugin sidecar `plugin-barman-cloud` is running in all three PostgreSQL pods.
+- Plugin name: `barman-cloud.cloudnative-pg.io`.
+- Kubernetes Secret `garage-s3-credentials` exists in namespace `postgres-db`; its values are intentionally not documented.
+- ObjectStore `garage-store` exists in `postgres-db`, targeting `s3://cnpg-backups/postgres-ha` at `http://172.16.204.1:3900`, using path-style addressing and gzip compression for WAL and data.
+- The CNPG cluster plugin configuration enables this plugin as the WAL archiver and references `garage-store`.
 
-The cluster status previously reported `ContinuousArchiving=True` with a message that continuous archiving was working. This condition is not evidence that WAL objects have been uploaded to Garage. Actual object listing and restore evidence are required.
+### 4.1 WAL archive verification
 
+The primary's `pg_stat_archiver` reported `archived_count=10`, latest WAL `000000020000000000000010`, and `failed_count=6`. The six failures predated the successful archive event; a subsequent inspection still showed the counter at 6.
+
+The Barman sidecar logged `barman-cloud-wal-archive` against the Garage endpoint and logged a successful archive of WAL `000000020000000000000010`.
+
+An independent recursive AWS CLI listing, using the same workload credentials from the Kubernetes Secret (without displaying the secret values), showed this object in Garage:
+
+```text
+postgres-ha/postgres-ha/wals/0000000200000000/000000020000000000000010.gz
+```
+
+Object size observed: 16,493 bytes. This confirms one WAL object exists in Garage. Continue checking `failed_count` and object arrival over time; one successful object does not prove long-term continuity.
+
+The first Mac AWS CLI listing attempt failed because its shared credentials file supplied an access-key ID not registered in Garage. Exporting the workload credentials temporarily from the Kubernetes Secret allowed the listing to succeed. This was a client credential mismatch, not evidence of Barman upload failure.
+
+### 4.2 First manual base backup
+
+The installed `backups.postgresql.cnpg.io/v1` CRD was inspected. Its schema confirms `spec.method: plugin` and requires `spec.pluginConfiguration.name`.
+
+The first manual Backup resource, `postgres-ha-first-manual`, was created in namespace `postgres-db` with method `plugin` and plugin name `barman-cloud.cloudnative-pg.io`. Kubernetes accepted it. Its initial phase was `started`, with instance `postgres-ha-1` selected and a `Backup started` event.
+
+**Completion is not yet verified.** Do not describe this as a successful base backup until the Backup phase is `completed` and the corresponding base-backup objects have been independently listed in Garage.
+
+For the step-by-step timeline, exact commands, observations, and next actions, see [Garage + Barman Cloud implementation log](postgres-garage-barman-cloud-implementation-log.md).
 
 ## 5. How cert-manager works in this architecture
 
@@ -178,37 +200,31 @@ For this lab, a plugin-created self-signed issuer is an internal trust mechanism
 
 ## 6. Remaining implementation plan
 
-Perform one verified stage at a time. Do not modify PostgreSQL PVCs, replace the existing cluster, or claim backup completion based only on configuration.
+The detailed execution history and exact commands are in [the implementation log](postgres-garage-barman-cloud-implementation-log.md). Continue one verified stage at a time:
 
-1. Install and verify cert-manager if required by the selected plugin release.
-2. Install a Barman Cloud CNPG-I Plugin release documented as compatible with CNPG 1.31.0; verify its deployment/pods and plugin registration.
-3. Create a dedicated Garage access key with only the bucket/object permissions required by the plugin. Do not use the default Garage key for the workload.
-4. Create a Kubernetes Secret in the appropriate namespace without exposing its values.
-5. Create the plugin's object-store configuration using the exact schema for the selected plugin version. Configure endpoint `http://172.16.204.1:3900`, bucket `cnpg-backups`, and region `garage` as appropriate to that schema.
-6. Test authenticated S3 access from a Kubernetes Pod before changing the PostgreSQL cluster.
-7. Configure `postgres-ha` for the plugin and WAL archiving using version-specific official documentation.
-8. Generate WAL activity and verify actual WAL objects appear in Garage; check archive continuity and errors.
-9. Trigger a manual base backup. Verify the CNPG Backup resource reports success and expected backup objects exist.
-10. Configure a ScheduledBackup only after manual backup and WAL upload are verified.
-11. Restore into a separate disposable PostgreSQL Cluster; do not overwrite `postgres-ha`.
-12. Perform PITR between known marker transactions and record recovery time, recovery point, and observed RPO/RTO.
+1. Finish and verify the first manual plugin-based base backup.
+2. Independently list and record its base-backup objects in Garage.
+3. Configure a ScheduledBackup only after the manual base backup and WAL archive are verified.
+4. Restore into a separate disposable PostgreSQL Cluster; do not overwrite `postgres-ha`.
+5. Perform PITR to a known marker time and record recovery point and elapsed recovery time.
+6. Evaluate an independent off-Mac copy and failure domain.
 
 ### Completion checklist
 
-- [x] RustFS attempt stopped and removed; old ports 9000/9001 confirmed free.
-- [x] Garage v2.6.0 Docker container deployed.
-- [x] Garage metadata and object data persisted on host bind mounts.
+- [x] Garage v2.6.0 deployed with persistent host data paths.
 - [x] Garage single-node layout and `cnpg-backups` bucket created.
-- [x] Mac AWS CLI bucket listing and upload/download/content comparison/delete test passed.
-- [x] S3 endpoint returned HTTP 403 from all three workers when queried without credentials.
-- [ ] Dedicated least-privilege CNPG key created.
-- [ ] Authenticated S3 access tested from a Kubernetes Pod.
-- [ ] Cert-manager installed and healthy (if required by selected plugin).
-- [ ] Compatible Barman Cloud Plugin installed and healthy.
-- [ ] Kubernetes Secret and plugin object-store configuration created.
-- [ ] CNPG cluster configured for plugin-based backup and WAL archiving.
-- [ ] Actual WAL objects observed in Garage.
-- [ ] Manual base backup completed and verified.
+- [x] Mac AWS CLI upload/download/content comparison/delete smoke test passed.
+- [x] Authenticated Kubernetes Pod S3 upload/read/compare/delete test passed.
+- [x] cert-manager 1.22.0 installed; plugin certificates observed Ready.
+- [x] Barman Cloud CNPG-I Plugin 0.16.0 installed and healthy.
+- [x] Dedicated Kubernetes Secret reference created for plugin credentials.
+- [x] ObjectStore `garage-store` created.
+- [x] CNPG cluster configured to use plugin for WAL archiving.
+- [x] Successful WAL archive logged by Barman.
+- [x] WAL object independently listed in Garage.
+- [x] Manual plugin-based Backup resource created; initial phase `started`.
+- [ ] Manual base backup reaches `completed`.
+- [ ] Base-backup objects independently verified in Garage.
 - [ ] Scheduled backup configured and observed.
 - [ ] Restore into a separate disposable cluster completed.
 - [ ] PITR test completed.
