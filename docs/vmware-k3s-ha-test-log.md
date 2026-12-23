@@ -30,6 +30,40 @@
 
 All four VMs run on the same Mac. This lab can demonstrate Kubernetes node and PostgreSQL instance behavior, but it does **not** provide physical-host, availability-zone, or site-level high availability.
 
+### Current resource sizing and workload footprint (22 December 2026)
+
+Host and VM sizing observed for the active VMware lab:
+
+| Resource | Value |
+|---|---:|
+| Mac host | Intel MacBook Pro |
+| Host CPU / memory | 12 logical CPUs / 32 GiB RAM |
+| Host filesystem capacity | 932 GiB |
+| VM count | 4 |
+| Per-VM allocation | 2 vCPU, approximately 5.2 GiB RAM, 30 GB virtual disk |
+| Guest root filesystem | 28 GiB per VM |
+| Aggregate VM allocation | 8 vCPU, approximately 20.8 GiB RAM, 120 GB nominal virtual disk |
+
+The VM allocation is approximately 67% of host logical CPU count and 65% of host RAM. These are configured guest allocations, not dedicated physical CPU reservations or measured host consumption. Keep host headroom for macOS, VMware, Docker/Garage, and other processes. Available host disk was not re-measured as part of this snapshot.
+
+Current PostgreSQL footprint:
+
+- Source Cluster `postgres-ha`: 3 instances, 5 GiB local-path PVC each; 100m CPU / 256 MiB memory requests and 1 CPU / 1 GiB limits per instance.
+- Isolated recovery Cluster `postgres-restore-test`: 1 instance with a separate 5 GiB local-path PVC.
+- Source and restore PVC requests total 20 GiB while both clusters exist.
+- Garage v2.6.0 is a single-node service on the same Mac, replication factor 1; its reported 931.5 GiB capacity is not an independent storage failure domain.
+
+**Sizing interpretation:** the current four-VM layout is workable for the present learning workload. The proposed six-VM control-plane design targets approximately 19–19.5 GiB RAM but allocates 12 vCPU across a 12-logical-CPU host, so CPU contention and host memory pressure must be measured before expansion.
+
+### Current backup and restore status (23 December 2026 UTC)
+
+- Manual plugin-based physical backup `postgres-ha-first-manual` completed; backup ID `20261223T044243`.
+- Backup metadata, base data archive, and WAL objects were independently listed in Garage.
+- Separate Cluster `postgres-restore-test` restored successfully and reached healthy 1/1.
+- PostgreSQL version, database list, application table names, and exact rows/timestamps in `ha_lab_test` and `ha_failover_test` matched the source.
+- Daily ScheduledBackup `postgres-ha-daily` is configured for 02:00 UTC; first scheduled execution is pending.
+- PITR and measured RPO/RTO are not yet verified. Garage remains on the same Mac and is not independent DR.
+
 ## HA-01 — Worker 1 outage and recovery
 
 **Result: PASS**
@@ -126,9 +160,9 @@ The worker1 outage and recovery exercise passed:
 | HA-02 | Worker2 outage while hosting the primary | Not run in this VMware lab |
 | HA-03 | Planned/graceful primary switchover in this VMware lab | Not recorded in this test log |
 | HA-04 | Client reconnection through `postgres-ha-rw` after primary change | Not recorded in this test log |
-| DR-01 | Independent base backup and WAL archive destination | Pending |
-| DR-02 | Restore to a separate cluster | Pending |
-| DR-03 | Validate restored data and client connectivity | Pending |
+| BAK-01 | Manual physical backup completed and objects independently listed | **PASS** |\n| DR-01 | Independent off-Mac backup destination / failure domain | Pending (Garage is on the same Mac) |
+| DR-02 | Restore to a separate cluster | **PASS** |
+| DR-03 | Compare restored database and application data | **PASS** (client connectivity not tested) |
 
 Do not infer that a test passed from a planned procedure or from results belonging to the earlier Multipass lab.
 
