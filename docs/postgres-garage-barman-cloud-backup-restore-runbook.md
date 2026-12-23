@@ -1,6 +1,6 @@
 # Step-by-Step: CloudNativePG Backup and Restore with Garage S3
 
-**Status:** Manual physical backup and isolated restore PASSED. Scheduled backup is configured; its first execution is pending. PITR has passed for the recorded recovery point.  
+**Status:** Manual physical backup, one-time ScheduledBackup execution, isolated physical restore, and PITR-01 PASSED. The temporary ScheduledBackup was deleted after its successful run; no recurring schedule is currently installed. WAL continuity remains PARTIAL / NOT ACCEPTED; measured RPO/RTO and independent off-Mac DR are NOT RUN.  
 **Observed implementation date:** 23 December 2026 UTC.  
 **Versions:** K3s v1.37.4+k3s1; CloudNativePG operator 1.31.0; PostgreSQL 19.0; Garage 2.6.0; Barman Cloud CNPG-I plugin 0.16.0.
 
@@ -472,7 +472,7 @@ sudo -n kubectl get pods -n postgres-db -o wide
 '
 ~~~
 
-Observed final state: source healthy 3/3, primary postgres-ha-2; restore healthy 1/1, primary postgres-restore-test-1; manual Backup completed; ObjectStore present; ScheduledBackup configured but first run pending; all four PostgreSQL Pods 2/2 Running with zero restarts.
+Observed final state at the backup checkpoint: source healthy 3/3; physical restore healthy 1/1; manual Backup completed; ObjectStore present; the one-time ScheduledBackup Backup resource completed with ID `20261223T115801`; temporary ScheduledBackup deleted afterward. Subsequent PITR validation created `postgres-pitr-test`, also healthy 1/1. Current live primary can change; query it before operations.
 
 ## 9. Acceptance criteria
 
@@ -484,13 +484,13 @@ Observed final state: source healthy 3/3, primary postgres-ha-2; restore healthy
 | WAL-01 | Barman archives WAL and object visible in Garage | PASS (at least one object; continuity monitoring remains) |
 | BAK-01 | Manual Backup phase completed | PASS |
 | BAK-02 | Backup metadata and data archive visible in Garage | PASS |
-| SCH-01 | ScheduledBackup resource configured | PASS (configuration only) |
-| SCH-02 | ScheduledBackup creates a completed Backup | PENDING |
+| SCH-01 | One-time ScheduledBackup execution | PASS — Backup `postgres-ha-daily-20261223115800` completed with backup ID `20261223T115801`; temporary schedule then deleted. |
+| SCH-02 | Recurring ScheduledBackup remains installed and executes on cadence | NOT CONFIGURED — no recurring ScheduledBackup currently exists. |
 | RST-01 | Separate recovery Cluster healthy | PASS |
 | RST-02 | Restored application rows match source | PASS |
-| PITR-01 | Restore to selected timestamp and verify boundary | NOT TESTED |
+| PITR-01 | Restore to selected timestamp and verify boundary | PASS — isolated restore at `2026-12-23T12:11:45Z`; before-target marker present and after-target marker absent. |
 
-**Milestone:** S3-compatible physical backup and isolated physical restore are verified. PITR and independent-site DR are not verified.
+**Milestone:** S3-compatible manual physical backup, one-time ScheduledBackup execution, isolated physical restore, and one PITR target are verified. Sustained WAL continuity, measured RPO/RTO, and independent-site DR are not verified.
 
 ## 10. Troubleshooting
 
@@ -521,13 +521,13 @@ Use the actual instance selected by Backup status; postgres-ha-1 was selected in
 - Source postgres-ha has three PostgreSQL 19.0 instances using asynchronous streaming replication.
 - Manual plugin-based base backup completed; ID 20261223T044243.
 - Backup metadata, data archive, and WAL objects were independently listed in Garage.
-- Daily ScheduledBackup is configured for 02:00 UTC; one-time scheduled execution completed successfully; temporary schedule was removed.
+- A one-time ScheduledBackup execution completed as Backup `postgres-ha-daily-20261223115800` (backup ID `20261223T115801`); the temporary ScheduledBackup resource was removed afterward. No recurring schedule is installed.
 - Separate one-instance recovery cluster restored successfully.
 - Restored cluster became a primary; both application tables matched source rows and timestamps.
 
 ### Not yet implemented or verified
-- Successful first scheduled backup execution.
-- PITR to a selected timestamp between known transactions — PASS.
+- A recurring ScheduledBackup resource and successful repeated executions on a defined cadence.
+- Sustained WAL continuity over a defined observation interval (WAL-01 remains PARTIAL / NOT ACCEPTED).
 - Measured RPO and RTO.
 - Independent off-Mac backup copy or failure domain.
 - Garage multi-node redundancy, retention lock, and lifecycle policy.
@@ -543,7 +543,7 @@ Use the actual instance selected by Backup status; postgres-ha-1 was selected in
 
 ## 12. PITR-01: point-in-time recovery — PASS
 
-PITR is the next unfinished exercise. Use a separate recovery Cluster and two or more known marker transactions around the intended target time. Record transaction timestamps, choose a target between them, restore, and verify the earlier marker exists while the later marker does not. Add exact PITR commands after the scheduled-backup run and intended WAL recovery boundary have been observed and validated.
+The PITR exercise is complete for the recorded target `2026-12-23T12:11:45Z`. The exact recovery manifest, commands, actual outputs, before/after marker validation, interpretation, and cleanup boundary are recorded in Section 14 below. This single successful target does not establish a sustained WAL recovery window or measured RPO/RTO.
 
 ## 13. Official references
 
