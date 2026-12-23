@@ -53,7 +53,7 @@ Current PostgreSQL footprint:
 - Source and restore PVC requests total 20 GiB while both clusters exist.
 - Garage v2.6.0 is a single-node service on the same Mac, replication factor 1; its reported 931.5 GiB capacity is not an independent storage failure domain.
 
-**Sizing interpretation:** the current four-VM layout is workable for the present learning workload. The proposed six-VM control-plane design targets approximately 19–19.5 GiB RAM but allocates 12 vCPU across a 12-logical-CPU host, so CPU contention and host memory pressure must be measured before expansion.
+**Sizing interpretation:** a follow-up live host capture recorded approximately 85.8% CPU idle in two samples, Docker container memory of about 1.91 GiB (Garage ~21 MiB; kind containers ~1.89 GiB), and host swap usage of 3.23 GiB out of 4 GiB (78.9%). macOS reported 77% system-wide free-memory percentage; `top` reported about 3.75 GiB in the compressor. The K3s guests each showed 3.6–4.2 GiB available memory and low load averages. These differently scoped metrics are not additive. The swap allocation warrants trend monitoring even though CPU and guest-level snapshots look comfortable. Do not add the two planned K3s servers until swap trend, host pressure under sustained backup/restore workload, and free disk are rechecked. The proposed six-VM design targets approximately 19–19.5 GiB RAM but allocates 12 vCPU across a 12-logical-CPU host. See the [complete resource sizing record](mac-vmware-docker-resource-sizing.md).
 
 ### Current backup and restore status (23 December 2026 UTC)
 
