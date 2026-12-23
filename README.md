@@ -18,6 +18,7 @@ Use these documents for current VMware implementation facts and future test exec
 | Area | Current source of truth |
 |---|---|
 | Current HA/DR test IDs, execution order, safety gates, and acceptance criteria | [Master HA/DR test plan](docs/test-plan/master-ha-dr-test-plan.md) |
+| Phase 0 baseline, capacity, Garage S3, and storage checkpoint evidence | [Phase 0 checkpoint](docs/phase-0-baseline-capacity-data-protection-checkpoint.md) |
 | Current VMware node inventory and executed HA evidence | [VMware HA test log](docs/vmware-k3s-ha-test-log.md) |
 | Client reconnection after primary switchover | [HA-04 client reconnection runbook](docs/ha-04-client-reconnection-runbook.md) |
 | Garage, Barman Cloud backup and isolated restore | [Backup/restore runbook](docs/postgres-garage-barman-cloud-backup-restore-runbook.md) |
