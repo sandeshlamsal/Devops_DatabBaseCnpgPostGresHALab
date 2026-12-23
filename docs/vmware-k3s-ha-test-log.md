@@ -157,7 +157,7 @@ The worker1 outage and recovery exercise passed:
 | Test | Scenario | Status |
 |---|---|---|
 | HA-01 | Worker1 outage while hosting a replica; primary remains writable; worker recovery and replica rejoin | **PASS** |
-| HA-02 | Worker2 outage while hosting the primary | **NOT RUN** |
+| HA-02 | Outage of the worker hosting the primary at test time | **NOT RUN** |
 | HA-03 | Controlled primary switchover from worker2 to worker3 | **PASS** |
 | HA-04 | New client reconnection and temporary read/write transaction through `postgres-ha-rw` | **PASS** |
 | BAK-01 | Manual physical backup completed and objects independently listed | **PASS** |
