@@ -1,0 +1,215 @@
+# Master HA, Resilience, Backup, and Disaster-Recovery Test Plan
+
+**Document role:** Authoritative test plan for the current VMware Fusion lab.  
+**Last reconciled:** 23 December 2026 UTC.  
+**Current platform:** One Intel Mac host, four VMware Fusion VMs, one SQLite-backed K3s server, three workers, CloudNativePG 1.31.0, PostgreSQL 19.0.  
+**Status rule:** A test is PASS only when its acceptance evidence has been observed and recorded. Planned, configured, or expected behavior is not a pass.
+
+> This is a learning-lab plan. All four VMs and the Garage object store share one physical Mac failure domain. The current setup is not production-grade physical HA or independent DR.
+
+## 1. Source-of-truth documents
+
+| Subject | Authoritative document |
+|---|---|
+| Current VMware node inventory, baseline, and executed HA evidence | [VMware K3s + CNPG HA test log](../vmware-k3s-ha-test-log.md) |
+| HA-04 client reconnection procedure and evidence | [HA-04 client reconnection runbook](../ha-04-client-reconnection-runbook.md) |
+| Manual backup, Garage, Barman Cloud, and restore procedure | [Garage + Barman Cloud backup/restore runbook](../postgres-garage-barman-cloud-backup-restore-runbook.md) |
+| Host, VMware, Docker, and guest resource measurements | [Resource sizing snapshot](../mac-vmware-docker-resource-sizing.md) |
+| Three-server embedded-etcd migration design | [Three-server K3s embedded-etcd plan](../vmware-k3s-three-server-etcd-ha-plan.md) |
+| Isolated logical etcd quorum exercise | [etcd quorum logical lab](../etcd-quorum-logical-lab.md) |
+| Garage/Barman implementation history | [Garage + Barman Cloud implementation log](../postgres-garage-barman-cloud-implementation-log.md) |
+
+The repository README is the navigation and high-level status page. This document owns the current test IDs, execution order, and acceptance criteria. Detailed runbooks own exact procedures and command output.
+
+## 2. Current implemented baseline
+
+### 2.1 VMware and Kubernetes
+
+| Component | Current verified state |
+|---|---|
+| Physical host | Intel MacBook Pro, 12 logical CPUs, 32 GiB RAM |
+| Hypervisor | VMware Fusion |
+| VMs | Four Ubuntu 26.04.1 LTS VMs |
+| K3s server | `master`, 172.16.204.133; single server, SQLite datastore |
+| Workers | `k3s-worker1` .134, `k3s-worker2` .135, `k3s-worker3` .136 |
+| Per-VM configured resources | 2 vCPU, approximately 5.2 GiB RAM, 30 GB virtual disk |
+| K3s | v1.37.4+k3s1 |
+| Container runtime | containerd 2.3.8-k3s1 |
+| Physical failure domains | One Mac host; no independent host, rack, AZ, or site |
+
+### 2.2 CloudNativePG and PostgreSQL
+
+- CNPG operator 1.31.0 is installed; operator high availability has not been implemented.
+- Source Cluster: `postgres-db/postgres-ha`, PostgreSQL 19.0, three instances.
+- The source cluster was verified healthy at 3/3 Ready.
+- Replication is asynchronous; zero RPO is not established.
+- Each instance has a separate 5 GiB node-local `local-path` PVC.
+- The current K3s control plane is a single SQLite-backed server; embedded-etcd HA is planned, not implemented.
+- The latest recorded controlled promotion moved the primary from worker2 to worker3 and advanced the PostgreSQL timeline from 2 to 3. Confirm live roles before any future failure test; do not assume the primary remains on worker3.
+
+### 2.3 Backup and restore
+
+- Garage v2.6.0 runs as a single-node Docker service on the Mac with replication factor 1.
+- Barman Cloud CNPG-I plugin v0.16.0 and cert-manager 1.22.0 are installed.
+- ObjectStore `garage-store` is configured and WAL objects were observed in Garage.
+- Manual physical backup `postgres-ha-first-manual` completed; backup ID `20261223T044243`.
+- Separate Cluster `postgres-restore-test` restored successfully and reached 1/1 healthy.
+- Source and restored database/table inventory and selected exact rows/timestamps matched.
+- Daily ScheduledBackup `postgres-ha-daily` is configured for 02:00 UTC; first scheduled execution was pending at the last recorded check.
+- PITR, sustained WAL continuity, measured RPO/RTO, and independent off-Mac DR are not verified.
+
+## 3. Current VMware test register
+
+| Test ID | Scenario | Status | Evidence / boundary |
+|---|---|---|---|
+| HA-01 | Worker1 outage while hosting a replica; primary remains active; worker and replica recover | **PASS** | Worker1 returned, replica rejoined, cluster returned to 3/3, both replicas streamed. No measured RTO. |
+| HA-02 | Abrupt outage of the worker currently hosting the PostgreSQL primary | **NOT RUN** | Must use live primary placement at execution time. Local-path storage makes this a disruptive node/storage recovery exercise. |
+| HA-03 | Controlled primary switchover from worker2 to worker3 | **PASS** | Promotion completed, timeline 2 → 3, former primary and other standby rejoined and caught up; cluster returned to 3/3. |
+| HA-04 | New client connection through `postgres-ha-rw` after promotion; identity check and temporary write/read/rollback | **PASS** | Client reached the promoted primary and transaction rolled back. This is a new connection, not survival of an existing TCP session. |
+| APP-01 | Persistent application-table write/read using the intended application role and grants | **NOT VERIFIED** | Separate from HA-04's temporary-table transaction. Do not claim application authorization workflow complete. |
+| BAK-01 | Manual physical backup to Garage | **PASS** | Backup completed and metadata, base archive, and WAL objects were independently listed. |
+| REST-01 | Restore backup to a separate CNPG Cluster | **PASS** | `postgres-restore-test` reached healthy 1/1. |
+| REST-02 | Compare restored database and selected application data with source | **PASS** | Database/table inventory and exact selected rows/timestamps matched. |
+| SCH-01 | First scheduled backup execution | **PENDING** | Schedule is configured for 02:00 UTC; verify an actual scheduled Backup resource completes. |
+| WAL-01 | Sustained WAL archival and recoverability across a measured interval | **PARTIAL / NOT ACCEPTED** | Individual WAL objects were observed; sustained continuity and restore use of the interval are not proven. |
+| PITR-01 | Point-in-time restore to a selected timestamp/LSN boundary | **NOT RUN** | Requires a known base backup, WAL coverage, marker transactions, and isolated restore target. |
+| RPO/RTO-01 | Measure data-loss window and recovery duration | **NOT RUN** | No defensible measured RPO/RTO currently exists. |
+| DR-01 | Restore from an independent off-Mac failure domain | **NOT RUN** | Garage is on the same Mac and has replication factor 1. |
+| OP-HA-01 | CNPG operator interruption / leader-election recovery with multiple replicas | **NOT RUN** | Operator HA not implemented. |
+| K8S-HA-01 | Three K3s server nodes with embedded-etcd quorum; tolerate one server loss | **PLANNED** | Current server uses SQLite; see the separate etcd plan. |
+| ST-HA-01 | Storage recovery after worker or storage-device failure | **NOT RUN** | Current `local-path` volumes are node-local; no independent storage HA is implemented. |
+
+Historical Multipass test IDs and results are not interchangeable with these VMware test IDs. They remain in the README as historical learning evidence.
+
+## 4. Execution order and gates
+
+### Phase 0 — Baseline, capacity, and data-protection gate
+
+**Purpose:** establish a safe baseline before disruptive tests or adding VMs.
+
+Required checks:
+
+1. Confirm all four K3s nodes are Ready and record node conditions.
+2. Confirm source Cluster `postgres-ha` is healthy 3/3; record current primary, replica placement, PVC/PV mapping, and replication state.
+3. Confirm the separate restore cluster's status and decide whether it should remain running during the next test. Do not delete it as part of this plan.
+4. Verify the manual backup remains discoverable and the restore evidence is retained.
+5. Check whether the scheduled backup has run successfully.
+6. Capture Mac memory pressure, swap allocation and swap-in/swap-out deltas over an interval, CPU idle/load, and free disk. Do not treat cumulative `vm_stat` counters as current swap usage.
+7. Confirm Garage health and available capacity. Remember that it shares the Mac failure domain.
+8. Confirm the VMware kubeconfig and SSH tunnel target the VMware K3s cluster, not the separate local kind cluster.
+
+**Exit gate:** current cluster state is understood, a recent recoverable backup is available, host capacity is acceptable for the selected test, and no unrelated maintenance is in progress. If any condition is unclear, stop and investigate before failure injection.
+
+### Phase 1 — Complete backup and recovery evidence
+
+1. Verify the first scheduled backup completes and its objects are visible.
+2. Verify timeline-3 WAL archival after the controlled switchover, then observe archival over a defined interval.
+3. Perform PITR to an isolated restore Cluster using marker transactions before and after the target time.
+4. Compare expected database/table/row boundaries after PITR.
+5. Record timestamps and compute measured recovery duration and observed data-loss boundary.
+6. Document Garage's single-host limitation; design an independent copy before claiming DR.
+
+**Exit gate:** scheduled backup and PITR are repeatable, WAL coverage is proven by restore, and the evidence states exactly what remains same-host.
+
+### Phase 2 — HA-02 primary-worker outage
+
+**Purpose:** test the database and Kubernetes response when the worker hosting the current primary becomes unavailable.
+
+**Critical preconditions:**
+
+- Re-discover the primary and its worker immediately before the test. The current primary can change after a switchover or failover.
+- Confirm 3/3 healthy source cluster, both replicas streaming, and a fresh successful backup.
+- Record which PV/PVC is bound to the primary and its node affinity. A local-path volume is not portable to another worker.
+- Ensure no backup, restore, upgrade, storage migration, or other failure test is active.
+- Agree on an explicit VM power-off and recovery procedure before execution.
+- Have console access to VMware and a way to restore the worker.
+- Use disposable marker data and capture timestamps. Never assume asynchronous replication has zero data loss.
+
+**Execution outline (not an instruction to run now):**
+
+1. Capture baseline cluster health, primary identity, RW Service EndpointSlice, replication LSNs, and a marker transaction.
+2. Record the exact time the primary worker is made unavailable.
+3. Observe Kubernetes node state, Pod state, CNPG conditions, promotion decision, RW Service endpoint changes, and client-visible behavior.
+4. Do not force promotion or delete PVCs to make the test appear successful.
+5. Restore the worker using the agreed VMware procedure.
+6. Observe the original local volume and PostgreSQL instance recovery/rejoin behavior.
+7. Verify cluster health, replication catch-up, marker data, and application connectivity.
+8. Record manual intervention, outage duration, data-loss evidence, and unresolved conditions.
+
+**Acceptance criteria:** a single worker outage is detected; a writable primary is established only according to CNPG's supported behavior; RW Service points to the actual primary; the returning worker and its data recover safely; cluster returns to 3/3; data checks pass; limitations and measured timings are recorded.
+
+**Abort conditions:** cluster not 3/3 before test; no recent verified backup; unexpected PVC/PV mapping; insufficient host capacity; active backup/restore or maintenance; unclear VM recovery path; or any sign of an existing data-integrity issue.
+
+### Phase 3 — Client and application behavior
+
+- Keep HA-04's current scope: a new connection after controlled switchover.
+- Add a separately instrumented application/client test for connection loss, bounded retry/backoff, transaction safety, and reconnection after an unplanned failover.
+- Verify the intended application role can perform only the required persistent table operations through the RW Service.
+- Verify read-only access through the `-ro` Service separately.
+- Do not equate a successful TCP connection or temporary-table transaction with application authorization, pooler behavior, or existing-session continuity.
+
+### Phase 4 — Operator and control-plane availability
+
+1. Complete Phase 0 capacity gates before creating additional VMs.
+2. Implement operator replicas and leader election only after validating the exact chart/operator configuration and scheduling/spread behavior.
+3. Verify operator leadership and reconciliation during a controlled operator Pod interruption.
+4. Separately migrate K3s from its current single SQLite server to the planned three-server embedded-etcd topology using the dedicated migration plan.
+5. Verify three etcd voters, quorum of two, API availability after one server loss, and clean member recovery.
+
+Operator redundancy and Kubernetes API/etcd availability are different failure domains and must be tested independently.
+
+### Phase 5 — Storage resilience
+
+1. Evaluate storage systems against host resources, operational complexity, failure domains, durability, and recovery behavior.
+2. Do not migrate live PostgreSQL PVCs until a backup and rollback plan is verified.
+3. Start with disposable volumes and test provisioning, attachment, node loss, detach/reattach, and data integrity.
+4. Keep one independent data volume per PostgreSQL instance; never mount one writable PostgreSQL data directory simultaneously into multiple instances.
+5. Test worker loss separately from storage-system loss.
+
+### Phase 6 — Independent disaster recovery
+
+1. Define target RPO/RTO before selecting the architecture.
+2. Copy backups and WAL to a genuinely independent host/account/site or region.
+3. Build a separate recovery environment and document its prerequisites.
+4. Restore or promote the recovery cluster without depending on the original Mac.
+5. Validate application connectivity and data consistency.
+6. Measure RPO/RTO and document failback and split-brain prevention.
+7. Repeat the exercise after remediation.
+
+A backup job, object listing, or same-Mac restore is not proof of independent DR.
+
+## 5. Evidence required for every test
+
+Record the following for every execution:
+
+- Test ID, date/time, operator, and exact lab version.
+- Objective, scope, preconditions, and explicit safety/abort checks.
+- Baseline Kubernetes nodes, CNPG health, primary/replica roles, PVC/PV mapping, and relevant endpoints.
+- Exact commands and sanitized output; never record credential values or decoded Secrets.
+- Start, detection, impact, recovery, and completion timestamps with timezone.
+- PostgreSQL timeline/LSN, replication state/lag, and marker-data results where applicable.
+- Client-visible interruption and reconnect behavior.
+- Manual actions, unexpected restarts, errors, and recovery steps.
+- Result: PASS, FAIL, BLOCKED, NOT RUN, or PARTIAL.
+- What the evidence proves and what it does not prove.
+- Runbook/document updated and follow-up issue.
+
+## 6. Lab safety and interpretation rules
+
+- One failure scenario at a time. Do not combine primary, worker, control-plane, and storage failures.
+- Do not run destructive tests until the user explicitly chooses to execute that test and confirms the planned failure action.
+- Never delete source-cluster PVCs or source PostgreSQL data as a shortcut.
+- Do not use commands copied from historical Multipass sections against the current VMware environment.
+- Always select `$HOME/.kube/k3s-vmware.yaml` for Mac-side VMware kubectl commands; the default Mac context may be kind.
+- Keep credentials out of terminal transcripts, screenshots, commits, and documentation.
+- Asynchronous replication does not guarantee zero RPO.
+- Node-local `local-path` storage is not portable storage HA.
+- All VMs and Garage share one physical Mac failure domain.
+- Production guidance must be labelled as design guidance, not as an implemented lab capability.
+
+## 7. Immediate next work
+
+1. Reconcile this plan and the README navigation/status records.
+2. Complete the Phase 0 host swap-trend/free-disk check and verify the first scheduled backup.
+3. Confirm timeline-3 WAL archival over a measured interval.
+4. Only then decide whether to execute HA-02. HA-02 is a disruptive test and is not authorized merely by documenting it.
