@@ -279,7 +279,7 @@ The Backup resource postgres-db/postgres-ha-first-manual reached phase completed
 
 ### Independently verified Garage objects
 
-Using the workload credentials from the Kubernetes Secret, the recursive S3 listing showed backup.info and data.tar.gz under base/20261223T044243, plus WAL objects 000000000000000000000010.gz, 000000000000000000000011.gz, and 000000000000000000000012.gz under the timeline-2 WAL prefix (full object keys and exact commands are in the runbook). Five objects were listed, approximately 4.0 MiB total.
+Using the workload credentials from the Kubernetes Secret, the recursive S3 listing showed backup.info and data.tar.gz under base/20261223T044243, plus WAL objects 000000020000000000000010.gz, 000000020000000000000011.gz, and 000000020000000000000012.gz under the timeline-2 WAL prefix (full object keys and exact commands are in the runbook). Five objects were listed, approximately 4.0 MiB total.
 
 ### ScheduledBackup configuration
 
