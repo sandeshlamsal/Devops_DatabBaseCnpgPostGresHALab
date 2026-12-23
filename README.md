@@ -1,8 +1,4 @@
-# PostgreSQL High Availability Lab on Kubernetes (K3s + CloudNativePG)
-
-A hands-on learning lab to build, operate, break, and recover a highly available PostgreSQL cluster on Kubernetes using **K3s**, **CloudNativePG (CNPG)**, **VMware Fusion** (current platform), **Multipass** (initial platform), and **Argo CD GitOps**.
-
-> **Current status (22 December 2026):** The four-node VMware Fusion K3s foundation is running on one Intel MacBook Pro. CNPG operator 1.31.0 is running in `cnpg-system`; the `postgres-ha` PostgreSQL cluster is healthy (3/3 Ready) with three 5 GiB local-path PVCs and asynchronous streaming replication. HA-01 worker1 node-loss recovery, HA-02 standby Pod recreation, HA-03 controlled primary Pod deletion/failover retry, HA-05 controlled switchover core checks, and HA-09 read/write Service endpoint and TLS client connectivity checks have the previously recorded results in the test log; application write-through-Service authorization remains incomplete. **S3 destination progress:** RustFS was removed after its local storage failed to reach format quorum. Garage v2.6.0 is running in Docker on the Mac with persistent host directories, a single-node layout, and bucket `cnpg-backups`. Mac-side AWS CLI upload/download/content comparison/delete passed. Cert-manager 1.22.0 and Barman Cloud CNPG-I plugin 0.16.0 are installed; the plugin Deployment is running and its client/server certificates are Ready. A dedicated least-privilege Garage key is stored in Kubernetes Secret `postgres-db/garage-s3-credentials`. An authenticated Kubernetes Pod test on `k3s-worker1` successfully uploaded, downloaded, content-checked, and deleted an object through the Garage S3 endpoint. **Not yet implemented or verified:** CNPG `ObjectStore` configuration, PostgreSQL base backup, WAL object uploads/continuous archiving, scheduled backup, restore, and PITR. Garage is a single-node service on the same Mac and is a lab endpoint, not independent DR. Keep lab-verified facts separate from production design and planned tests.
+> **Current status (23 December 2026):** The four-node VMware Fusion K3s foundation is running on one Intel MacBook Pro. CNPG operator 1.31.0 manages the healthy three-instance PostgreSQL 19.0 cluster postgres-ha (3/3 Ready; asynchronous streaming replication). Previously recorded HA exercises include worker1 node-loss recovery, standby Pod recreation, controlled primary Pod deletion/failover retry, switchover core checks, and read/write Service endpoint/TLS connectivity; application write-through-Service authorization remains incomplete. **Backup/recovery milestone:** Garage v2.6.0 runs as a single-node Docker service on the Mac. Barman Cloud CNPG-I plugin 0.16.0 and cert-manager 1.22.0 are installed. ObjectStore garage-store and the source plugin WAL-archiver configuration are in place. A manual physical backup completed (backup ID 20261223T044243); backup metadata, data archive, and WAL objects were independently listed in Garage. A separate one-instance Cluster postgres-restore-test restored successfully and became a primary. The source and restored databases, tables, and the rows/timestamps in ha_lab_test and ha_failover_test were compared and matched. Daily ScheduledBackup postgres-ha-daily is configured for 02:00 UTC, but its first scheduled execution is still pending. **Not yet verified:** PITR, measured RPO/RTO, continuous WAL archival over a sustained interval, and independent off-Mac disaster recovery. Garage has replication factor 1 and shares the Mac failure domain with the VMs. Detailed repeatable commands and observed output are in [the Garage + Barman Cloud backup/restore runbook](docs/postgres-garage-barman-cloud-backup-restore-runbook.md).
 
 ## Lab platform evolution: Multipass to VMware Fusion
 
@@ -193,21 +189,25 @@ We will implement one phase at a time and record the exact commands, configurati
 
 ### Phase 7 — Backup and recovery
 
-- [x] Deploy Garage v2.6.0 in Docker on the Mac; create persistent metadata/data directories and bucket `cnpg-backups`.
-- [x] Verify S3 upload, download, content comparison, and delete from the Mac using AWS CLI.
-- [x] Verify unauthenticated S3 API reachability from all three K3s workers (HTTP 403; this proves endpoint reachability only).
-- [x] Create a dedicated least-privilege Garage key for CNPG and store credentials in Kubernetes Secret `postgres-db/garage-s3-credentials`; secret values are not printed or committed.
-- [x] Install cert-manager 1.22.0 and Barman Cloud CNPG-I plugin 0.16.0; verify the plugin Deployment is running and its client/server certificates are Ready.
-- [x] Verify authenticated S3 upload, download, downloaded-content check, and delete from a Kubernetes Pod pinned to `k3s-worker1`.
-- [ ] Create and validate the CNPG `ObjectStore` resource and connect it to `postgres-ha`.
-- [ ] Run a manual Barman base backup and verify its CNPG status and objects in the bucket.
-- [ ] Generate WAL activity, force a WAL segment switch, and verify WAL objects are uploaded.
-- [ ] Verify continuous WAL archiving over a measured interval and check for archive gaps/errors.
-- [ ] Configure and verify a scheduled base backup.
-- [ ] Restore a base backup into a separate PostgreSQL Cluster and validate marker data.
-- [ ] Perform PITR to a timestamp between two known marker transactions; verify the expected recovery boundary.
-- [ ] Record backup duration, WAL archive delay, restore duration, recovered data, and observed RPO/RTO.
-- [ ] Document backup verification, failure handling, and recovery runbooks.
+- [x] Deploy Garage v2.6.0 in Docker on the Mac; create persistent metadata/data directories and bucket cnpg-backups.
+- [x] Verify Mac-side and authenticated Kubernetes Pod S3 upload/download/content-check/delete operations.
+- [x] Verify S3 endpoint reachability from all three K3s workers.
+- [x] Store a dedicated least-privilege Garage key in Kubernetes Secret postgres-db/garage-s3-credentials; never commit or print secret values.
+- [x] Install cert-manager 1.22.0 and Barman Cloud CNPG-I plugin 0.16.0; verify plugin Deployment and client/server certificates.
+- [x] Create ObjectStore postgres-db/garage-store and configure postgres-ha to use the plugin for WAL archiving.
+- [x] Verify successful WAL archive activity and independently list WAL objects in Garage (sustained continuity monitoring remains).
+- [x] Complete manual plugin-based physical backup postgres-ha-first-manual; backup ID 20261223T044243.
+- [x] Independently verify backup.info, data.tar.gz, and WAL objects in Garage.
+- [x] Configure daily ScheduledBackup postgres-ha-daily for 02:00 UTC (first scheduled execution not yet verified).
+- [x] Restore backup into separate Cluster postgres-restore-test; verify healthy 1/1 primary.
+- [x] Compare databases, application tables, and exact rows/timestamps with source; both test tables matched.
+- [ ] Verify first scheduled backup execution reaches completed.
+- [ ] Perform PITR to a timestamp between known marker transactions and verify recovery boundary.
+- [ ] Measure backup duration, WAL archive delay, restore duration, and observed RPO/RTO.
+- [ ] Evaluate independent off-Mac backup copy and failure domain.
+
+Detailed commands, manifests, troubleshooting, observed evidence, and lab-versus-production notes: [Garage + Barman Cloud backup and restore runbook](docs/postgres-garage-barman-cloud-backup-restore-runbook.md).
+Implementation timeline: [Garage + Barman Cloud implementation log](docs/postgres-garage-barman-cloud-implementation-log.md).
 
 ### Phase 8 — GitOps with Argo CD
 
@@ -294,7 +294,7 @@ The Mac must be powered on, awake, and connected to Tailscale. We will not expos
 
 ---
 
-**Current next step (backup phase):** Inspect the installed Barman Cloud plugin's `ObjectStore` CRD schema, create the `ObjectStore` in `postgres-db` using the existing `garage-s3-credentials` Secret, and configure the CNPG cluster's plugin integration. Then verify WAL uploads and a manual base backup before proceeding to scheduled backups, restore, and PITR.
+**Current next step (backup/recovery phase):** Verify that the first scheduled backup runs and reaches completed, then perform a separate-cluster PITR test using known marker transactions. The manual physical backup and isolated restore are already verified; do not repeat them or alter the healthy source cluster.
 
 
 ## 10. Current build progress and verified configuration (19 December 2026)
