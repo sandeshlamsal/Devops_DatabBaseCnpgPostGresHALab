@@ -11,6 +11,24 @@
 
 HA-04 used a temporary client Pod and the existing `postgres-ha-app` Secret. The `pgpass` file was copied into an `emptyDir`, assigned to the PostgreSQL client UID/GID (26:102), and set to mode 0600. The test reached primary Pod IP `10.42.4.8`; no credential values were exposed. It proves reconnection by a new client after promotion, not continuity of an existing TCP session. See [HA-04 client reconnection runbook](docs/ha-04-client-reconnection-runbook.md) and the [VMware HA test log](docs/vmware-k3s-ha-test-log.md).
 
+## Authoritative documentation index
+
+Use these documents for current VMware implementation facts and future test execution. Older Multipass-era sections later in this README are retained as historical records and are not the current VMware test register.
+
+| Area | Current source of truth |
+|---|---|
+| Current HA/DR test IDs, execution order, safety gates, and acceptance criteria | [Master HA/DR test plan](docs/test-plan/master-ha-dr-test-plan.md) |
+| Current VMware node inventory and executed HA evidence | [VMware HA test log](docs/vmware-k3s-ha-test-log.md) |
+| Client reconnection after primary switchover | [HA-04 client reconnection runbook](docs/ha-04-client-reconnection-runbook.md) |
+| Garage, Barman Cloud backup and isolated restore | [Backup/restore runbook](docs/postgres-garage-barman-cloud-backup-restore-runbook.md) |
+| Host, VMware, Docker, and guest resource measurements | [Resource sizing snapshot](docs/mac-vmware-docker-resource-sizing.md) |
+| Three-server K3s embedded-etcd design (planned) | [K3s three-server etcd HA plan](docs/vmware-k3s-three-server-etcd-ha-plan.md) |
+| Isolated etcd quorum exercise (planned) | [Logical etcd quorum lab](docs/etcd-quorum-logical-lab.md) |
+| Garage/Barman implementation history | [Backup implementation log](docs/postgres-garage-barman-cloud-implementation-log.md) |
+
+**Current next work:** complete Phase 0 capacity and backup checks in the master test plan, verify the scheduled backup and timeline-3 WAL archival, then decide whether to execute HA-02. No disruptive test is authorized by documentation alone.
+
+
 ## Lab platform evolution: Multipass to VMware Fusion
 
 This project **started on Multipass** to quickly create the initial Ubuntu VMs and build the first four-node K3s cluster. As the lab evolved toward more production-like infrastructure exercises, it **moved to VMware Fusion**. VMware Fusion provides more explicit per-VM hardware and networking configuration, including control over each VM's vCPU, memory, virtual disk, and network settings. This makes it easier to practice infrastructure sizing, node-level failure scenarios, and repeatable VM configuration.
@@ -231,7 +249,9 @@ We will implement one phase at a time and record the exact commands, configurati
 - [ ] Connect read-only queries through the read-only service (`-ro`).
 - [ ] Verify an application test write is replicated to standby instances.
 
-### Phase 6 — High availability and failover exercises
+### Phase 6 — High availability and failover exercises (historical Multipass checklist)
+
+> **Historical record:** The checkboxes below describe the original Multipass-era exercises and use the old HA numbering. They are not the current VMware test results. Use the [master HA/DR test plan](docs/test-plan/master-ha-dr-test-plan.md) and [VMware HA test log](docs/vmware-k3s-ha-test-log.md) for current status.
 
 - [x] Record primary/standby roles and replication state before HA exercises.
 - [x] Delete a standby Pod and verify its recreation/recovery (HA-02).
@@ -2556,7 +2576,9 @@ A scenario is considered validated only when:
 **Current status:** This is the consolidated plan. Except for the healthy three-instance cluster and asynchronous streaming replication already documented in earlier sections, the scenarios above remain planned until individually executed and recorded.
 
 
-## 21. PostgreSQL HA test execution log — 20 December 2026
+## 21. Historical PostgreSQL HA test execution log — Multipass era (20 December 2026)
+
+> **Historical record — not the current VMware test register.** This section contains the original Multipass environment, namespace, commands, and HA numbering. Its results are preserved as learning history only. Current VMware test IDs and statuses are maintained in [the master HA/DR test plan](docs/test-plan/master-ha-dr-test-plan.md) and [VMware HA test log](docs/vmware-k3s-ha-test-log.md).
 
 This section records **executed HA validation steps**, their purpose, exact commands, expected behavior, observed results, and status. Planned tests must remain marked Pending until actually run and their results are captured. After each test is completed, append its evidence and update its status; do not record an expected result as an actual result.
 
@@ -3152,7 +3174,9 @@ All three instances reported status `OK`; the primary and both standbys reported
 
 **Follow-up:** verify the Kubernetes endpoints for `postgres-ha-rw` and test an actual client connection/reconnection through that Service as part of HA-09. Do not mark application failover complete until those checks pass.
 
-## 22. Consolidated CNPG test execution status (20 December 2026)
+## 22. Historical CNPG test execution tracker — Multipass era (20 December 2026)
+
+> **Superseded historical tracker.** The statuses and test IDs below describe the earlier Multipass lab and are not current VMware statuses. For current HA, backup, restore, and DR status, use [the master HA/DR test plan](docs/test-plan/master-ha-dr-test-plan.md).
 
 This table is the current execution tracker. A test is marked PASS only when its stated evidence has been observed. Planned production behavior is not counted as lab verification.
 
@@ -3198,7 +3222,9 @@ This table is the current execution tracker. A test is marked PASS only when its
 **Important boundary:** all four lab VMs share one physical host. This lab can demonstrate PostgreSQL instance and Pod-level behavior, but it cannot demonstrate true physical-host, availability-zone, or regional resilience. The local-path PVCs also mean a Pod restart with its original PVC is not equivalent to losing a worker and recovering its data elsewhere.
 
 
-## 23. CNPG read/write Service — purpose and HA-09 validation (20 December 2026)
+## 23. Historical CNPG read/write Service validation — Multipass era (legacy HA-09 numbering)
+
+> **Historical record — superseded for current VMware testing.** The HA-09 numbering, Multipass commands, namespace, and connection results below belong to the earlier lab. The current VMware client reconnection result is HA-04; see the [HA-04 runbook](docs/ha-04-client-reconnection-runbook.md) and [master test plan](docs/test-plan/master-ha-dr-test-plan.md).
 
 ### 23.1 What is the read/write (RW) Service?
 
