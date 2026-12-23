@@ -149,7 +149,7 @@ The worker1 outage and recovery exercise passed:
 1. **Asynchronous replication:** `sync_state=async` means a commit acknowledged by the primary is not guaranteed to have reached a standby at the instant of a sudden primary failure. Zero RPO has not been demonstrated.
 2. **Node-local storage:** each instance uses a 5 GiB `local-path` PVC. A Pod restart with its original volume is not equivalent to moving that data to another worker. Worker-loss behavior must be interpreted separately from Pod deletion/recreation.
 3. **Single physical failure domain:** all four VMs are hosted on one Mac. A Mac, host OS, or host-storage failure takes down the entire lab.
-4. **No DR proof:** continuous WAL archiving alone is not proof of a usable independent base backup and restore process. Independent backup and restore testing remain outstanding.
+4. **Independent DR not proven:** local Garage backup/restore and PITR passed, but Garage shares the Mac failure domain. No off-Mac destination or independent restore has been tested.
 5. **No measured RTO:** the test established recovery behavior but did not collect timestamps adequate to calculate a defensible RTO.
 
 ## Test execution tracker
@@ -161,9 +161,13 @@ The worker1 outage and recovery exercise passed:
 | HA-03 | Controlled primary switchover from worker2 to worker3 | **PASS** |
 | HA-04 | New client reconnection and temporary read/write transaction through `postgres-ha-rw` | **PASS** |
 | BAK-01 | Manual physical backup completed and objects independently listed | **PASS** |
-| DR-01 | Independent off-Mac backup destination / failure domain | Pending (Garage is on the same Mac) |
-| DR-02 | Restore to a separate cluster | **PASS** |
-| DR-03 | Compare restored database and application data | **PASS** (client connectivity not tested) |
+| SCH-01 | One-time ScheduledBackup execution | **PASS** — completed Backup ID `20261223T115801`; temporary schedule deleted; no recurring schedule remains |
+| WAL-01 | Sustained WAL archival across a measured interval | **PARTIAL / NOT ACCEPTED** — selected objects exist; continuity not proven |
+| PITR-01 | Isolated point-in-time recovery at `2026-12-23T12:11:45Z` | **PASS** — before-target marker present; after-target marker absent |
+| RPO/RTO-01 | Measure data-loss window and recovery duration | **NOT RUN** |
+| DR-01 | Independent off-Mac backup destination / failure domain | **NOT RUN** — Garage is on the same Mac |
+| DR-02 | Restore to a separate cluster from the local Garage backup | **PASS** |
+| DR-03 | Compare restored database and selected application data | **PASS** (client connectivity not tested) |
 
 Do not infer that a test passed from a planned procedure or from results belonging to the earlier Multipass lab.
 
@@ -209,7 +213,7 @@ The CNPG plugin initially logged a transient unhealthy transition and then repor
 - All three PostgreSQL Pods were 2/2 Running.
 - `postgres-ha-2` recorded one restart during the transition; the cluster subsequently returned to healthy 3/3.
 
-At the transition boundary, CNPG/Barman status briefly showed a timeline-history archive event. The subsequent Barman status reported WAL archiving OK and zero waiting. A later timeline-3 WAL archival check should still be captured separately; this test does not establish sustained archival continuity.
+At the transition boundary, CNPG/Barman status briefly showed a timeline-history archive event. The subsequent Barman status reported WAL archiving OK and zero waiting. Selected timeline-3 WAL objects were later observed, but this test does not establish sustained archival continuity over a defined interval.
 
 ### Acceptance criteria
 
