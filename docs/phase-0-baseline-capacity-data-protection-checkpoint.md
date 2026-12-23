@@ -2,7 +2,7 @@
 
 **Evidence date:** 23 December 2026 (UTC unless stated otherwise).  
 **Environment:** VMware Fusion lab on one Intel Mac; K3s kubeconfig `$HOME/.kube/k3s-vmware.yaml`.  
-**Status:** **PARTIAL — baseline, Garage object visibility, and storage mapping verified; first scheduled backup still pending.**  
+**Status:** **PARTIAL — baseline, Garage object visibility, storage mapping, and scheduled-backup execution verified; PITR and independent DR remain outstanding.**  
 **Safety:** All checks recorded here were read-only except the previously documented temporary SQL transaction (rolled back). No worker or VM was intentionally stopped, no source PVC was changed, and HA-02 was not executed or authorized.
 
 This document records observed Phase 0 evidence. It does not convert planned capabilities into implemented features.
@@ -202,7 +202,7 @@ The PVs use `.spec.local.path`, not a shared network filesystem. The source Post
 | WAL archive objects | PARTIAL | Verify sustained continuity and use in PITR |
 | PVC/PV node affinity | PASS | Preserve all source PVCs |
 | Host capacity snapshot | PASS at captured interval | Recheck before disruptive test or adding VMs |
-| First scheduled backup | PENDING | Verify actual scheduled Backup resource reaches Completed and objects are visible |
+| Scheduled-backup execution | PASS | One-time scheduled run created a Completed Backup CR; temporary schedule removed. Verify the backup's object set and retain PITR as a separate test |
 | PITR | NOT RUN | Execute as a separate isolated recovery test |
 | Independent off-Mac DR | NOT RUN | Requires a separate failure domain |
 
@@ -213,7 +213,7 @@ Do not execute HA-02 until all of the following are true:
 - Recheck all K3s nodes and the source Cluster at 3/3 healthy.
 - Identify the live primary and worker immediately before the test; do not assume the previously observed primary is still current.
 - Confirm both replicas are streaming and capture current replication LSNs.
-- Verify a fresh successful backup, including the first scheduled backup if that is the selected gate.
+- Verify a fresh successful backup; the one-time scheduled execution test is complete, but do not assume a recurring schedule is active (the temporary ScheduledBackup was deleted).
 - Confirm primary PVC/PV and node affinity, and preserve all source PVCs.
 - Confirm host capacity, no concurrent backup/restore/maintenance, VMware console access, and an agreed worker recovery procedure.
 - Obtain explicit user approval for the specific disruptive action.
