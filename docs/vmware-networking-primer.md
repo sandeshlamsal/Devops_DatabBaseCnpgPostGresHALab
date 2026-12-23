@@ -555,3 +555,44 @@ This follow-up command has been provided but its output has not yet been recorde
 The next network-validation step is to finish the compact per-node firewall summary, then plan non-disruptive TCP and VRRP packet-path tests. Because there is no etcd listener yet, a failed TCP connection to 2379/2380 at this stage would not by itself indicate a firewall block. Use a controlled temporary listener or an approved packet-level test when ready; do not start an etcd migration just to test the network.
 
 **Overall status:** route selection and ICMP reachability are confirmed for the three proposed server nodes. The host firewall review is still incomplete, and etcd TCP/VRRP traffic is not yet validated. No firewall, VMnet, DHCP, K3s, or VIP configuration has been changed.
+
+
+### 13.4.1 Per-node UFW and nftables base-chain summary — observed 23 December 2026
+
+The compact summary command was run from the Mac against all three proposed server nodes. The actual UFW result was the same on each:
+
+```text
+===== FIREWALL SUMMARY: 172.16.204.133 =====
+--- UFW ---
+Status: inactive
+
+===== FIREWALL SUMMARY: 172.16.204.134 =====
+--- UFW ---
+Status: inactive
+
+===== FIREWALL SUMMARY: 172.16.204.135 =====
+--- UFW ---
+Status: inactive
+```
+
+The filtered nftables output showed the following base-chain policies on each node:
+
+| Node | UFW | IPv4 filter base-chain policy | IPv4 NAT base-chain policy |
+|---|---|---|---|
+| `master` .133 | Inactive | INPUT, FORWARD, OUTPUT: `accept` | PREROUTING, OUTPUT, POSTROUTING: `accept` |
+| `k3s-worker1` .134 | Inactive | INPUT, FORWARD, OUTPUT: `accept` | PREROUTING, OUTPUT, POSTROUTING: `accept` |
+| `k3s-worker2` .135 | Inactive | INPUT, FORWARD, OUTPUT: `accept` | PREROUTING, OUTPUT, POSTROUTING: `accept` |
+
+The output also showed iptables-nft-managed tables and Kubernetes-related chains. One excerpt from the earlier full ruleset showed OUTPUT traffic jumping to `KUBE-FIREWALL`, and new connections jumping to `KUBE-PROXY-FIREWALL` and `KUBE-SERVICES`. The displayed `KUBE-PROXY-FIREWALL` and `KUBE-FIREWALL` chains were empty in that excerpt.
+
+The command emitted warnings including:
+
+- `table ... is managed by iptables-nft, do not touch!`
+- `XT target MASQUERADE not found`
+- `XT target DNAT not found`
+
+These warnings are recorded as observed command output. They are not, by themselves, proof that the node firewall is blocking the required traffic or that Kubernetes networking is broken. They do mean the ruleset should not be modified manually as part of this exercise. K3s/iptables-nft owns or manages portions of the ruleset; use supported configuration mechanisms and investigate compatibility warnings separately if they affect observed networking.
+
+**Interpretation:** UFW is inactive on all three nodes, and the displayed nftables base-chain policies are `accept`. This is positive evidence that there is no default-drop policy at those displayed base chains. It is not a blanket guarantee that every packet is accepted: traffic can still be affected by rules and jumps in the complete chains, Kubernetes network policy, routing, VMware forwarding, or service listeners.
+
+**Updated firewall-review status:** the per-node UFW and base-chain summary is now captured. The host-firewall review is **PARTIALLY VALIDATED**: UFW is inactive and the displayed base policies accept traffic, but the complete effective rule paths for etcd TCP 2379/2380 and VRRP IP protocol 112 have not been exercised. Do not add firewall rules based only on these summaries, and do not flush or edit Kubernetes-managed nftables/iptables-nft chains.
