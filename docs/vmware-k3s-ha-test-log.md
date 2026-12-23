@@ -160,6 +160,7 @@ The worker1 outage and recovery exercise passed:
 | HA-02 | Outage of the worker hosting the primary at test time | **NOT RUN** |
 | HA-03 | Controlled primary switchover from worker2 to worker3 | **PASS** |
 | HA-04 | New client reconnection and temporary read/write transaction through `postgres-ha-rw` | **PASS** |
+| OP-HA-01 | Two CNPG operator replicas, hard hostname anti-affinity, controlled leader-pod deletion and leader-election recovery | **PASS** |
 | BAK-01 | Manual physical backup completed and objects independently listed | **PASS** |
 | SCH-01 | One-time ScheduledBackup execution | **PASS** — completed Backup ID `20261223T115801`; temporary schedule deleted; no recurring schedule remains |
 | WAL-01 | Sustained WAL archival across a measured interval | **PARTIAL / NOT ACCEPTED** — selected objects exist; continuity not proven |
@@ -333,3 +334,138 @@ The final archiver sample at 12:30:04.700083 UTC still reported:
 #### Conclusion and follow-up
 
 The short-window check is **not accepted as a WAL archival progress pass**. The result is inconclusive about the cause; archive/plugin logs and Garage object listing for the newly switched segment would be needed to diagnose it. Sustained WAL continuity, recovery-window coverage, RPO, and RTO remain unproven. Keep WAL-01 **PARTIAL / NOT ACCEPTED** and RPO/RTO-01 **NOT RUN**. No cleanup or cluster changes were performed as part of this check.
+
+## OP-HA-01 — CNPG operator high availability and leader failover
+
+**Result: PASS — two replicas scheduled on separate nodes; controlled leader deletion triggered lease handover and replacement.**
+
+### Objective
+
+Verify that the CNPG operator runs with two replicas, uses leader election, schedules replicas on different Kubernetes nodes, and recovers leadership when the active operator Pod is deliberately deleted. Confirm the database clusters remain healthy.
+
+### Preconditions and safety
+
+- VMware kubeconfig selected explicitly: `$HOME/.kube/k3s-vmware.yaml`.
+- Namespace: `cnpg-system`; Lease: `db9c8771.cnpg.io`.
+- Deployment had two ready replicas and both Pods were healthy before the test.
+- The active Lease holder was checked before deletion. The guarded command below deletes only the expected current leader Pod; it does not delete a PostgreSQL Pod, PVC, or database cluster.
+- This was an operator-process interruption only. It was not a K3s server, worker-node, PostgreSQL-primary, or storage failure test.
+
+### Configuration verified before failover
+
+- Deployment `cnpg-controller-manager`: 2/2 Ready.
+- Two operator Pods were on `k3s-worker1` and `k3s-worker2`.
+- Webhook EndpointSlice had both operator Pod IPs.
+- Leader election was enabled; the Lease was renewing.
+- Required pod anti-affinity used topology key `kubernetes.io/hostname` and selector `app.kubernetes.io/name=cloudnative-pg`.
+- Both PostgreSQL source and recovery clusters were healthy before the interruption.
+
+### Exact failure command
+
+The current holder was first read and compared with the expected Pod name. Deletion proceeded only if the Lease holder identity began with that Pod name:
+
+```bash
+KCFG="$HOME/.kube/k3s-vmware.yaml"
+NS="cnpg-system"
+LEADER="cnpg-controller-manager-84db77468c-plgrl"
+
+HOLDER=$(kubectl --kubeconfig="$KCFG" get lease db9c8771.cnpg.io \
+  -n "$NS" -o jsonpath='{.spec.holderIdentity}')
+
+echo "Current Lease holder: $HOLDER"
+
+case "$HOLDER" in
+  "${LEADER}_"*)
+    echo "Deleting confirmed operator leader: $LEADER"
+    kubectl --kubeconfig="$KCFG" delete pod "$LEADER" -n "$NS"
+    ;;
+  *)
+    echo "ABORT: Expected leader does not match current Lease holder."
+    exit 1
+    ;;
+esac
+```
+
+### Expected behavior
+
+- The surviving operator replica acquires the Lease after the previous leader stops renewing it.
+- Lease holder identity changes and `leaseTransitions` increments.
+- The Deployment creates a replacement Pod.
+- Two operator replicas return to Ready on distinct nodes.
+- The PostgreSQL clusters remain healthy.
+
+### Actual command output — guarded deletion
+
+```text
+Current Lease holder: cnpg-controller-manager-84db77468c-plgrl_c86760eb-819c-4a80-ace0-10c6d2317811
+Deleting confirmed operator leader: cnpg-controller-manager-84db77468c-plgrl
+pod "cnpg-controller-manager-84db77468c-plgrl" deleted from cnpg-system namespace
+```
+
+### Exact verification command
+
+```bash
+echo "===== OPERATOR DEPLOYMENT ====="
+kubectl --kubeconfig="$KCFG" get deployment cnpg-controller-manager \
+  -n "$NS"
+
+echo
+echo "===== OPERATOR PODS ====="
+kubectl --kubeconfig="$KCFG" get pods -n "$NS" -o wide
+
+echo
+echo "===== LEADER LEASE ====="
+kubectl --kubeconfig="$KCFG" get lease db9c8771.cnpg.io \
+  -n "$NS" -o yaml
+
+echo
+echo "===== DATABASE CLUSTERS ====="
+kubectl --kubeconfig="$KCFG" get clusters -A
+```
+
+### Actual verification output
+
+```text
+===== OPERATOR DEPLOYMENT =====
+NAME                      READY   UP-TO-DATE   AVAILABLE   AGE
+cnpg-controller-manager   2/2     2            2           40h
+
+===== OPERATOR PODS =====
+NAME                                       READY   STATUS    RESTARTS   AGE    IP           NODE
+barman-cloud-5699545794-brp5t              1/1     Running   0          8h     10.42.2.6    k3s-worker2
+cnpg-controller-manager-84db77468c-rj78f   1/1     Running   0          4m9s   10.42.1.18   k3s-worker1
+cnpg-controller-manager-84db77468c-zvncx   1/1     Running   0          30s    10.42.0.13   master
+
+===== LEADER LEASE =====
+spec:
+  acquireTime: "2026-12-23T12:39:46.208919Z"
+  holderIdentity: cnpg-controller-manager-84db77468c-rj78f_f5abdc55-e0f1-4ec5-b451-0a08c0437902
+  leaseDurationSeconds: 15
+  leaseTransitions: 2
+  renewTime: "2026-12-23T12:40:12.542020Z"
+
+===== DATABASE CLUSTERS =====
+NAMESPACE     NAME                    AGE     INSTANCES   READY   STATUS                     PRIMARY
+postgres-db   postgres-ha             40h     3           3       Cluster in healthy state   postgres-ha-3
+postgres-db   postgres-pitr-test      24m     1           1       Cluster in healthy state   postgres-pitr-test-1
+postgres-db   postgres-restore-test   7h43m   1           1       Cluster in healthy state   postgres-restore-test-1
+```
+
+### Interpretation
+
+- The original leader Pod `...plgrl` was deleted after its Lease identity was confirmed.
+- The surviving operator `...rj78f` on worker1 became Lease holder.
+- `leaseTransitions` increased to 2, confirming leadership changed from the prior holder.
+- The Deployment recreated the second replica as `...zvncx` on `master`.
+- The two operator replicas ended on different nodes (`k3s-worker1` and `master`), satisfying the configured hard hostname anti-affinity.
+- The source database cluster remained healthy at 3/3; both isolated recovery clusters remained healthy at 1/1.
+- The Barman Cloud plugin Pod remained running on worker2.
+
+### Cleanup / rollback
+
+No cleanup was required. The Deployment controller recreated the deleted operator Pod and restored 2/2 Ready. No database Pods, PVCs, Secrets, or cluster resources were changed. The two-replica configuration and anti-affinity remain enabled.
+
+### Result and limitations
+
+**PASS.** This validates CNPG operator replica scheduling and leader-election recovery for deletion of the active operator Pod. It does not prove resilience to loss of the Kubernetes API server, loss of the K3s server, multiple node failures, or physical-host failure. The operator replicas and all VMs still share one physical Mac failure domain. K3s remains a single-server SQLite-backed cluster; control-plane HA is a separate planned exercise.
+
