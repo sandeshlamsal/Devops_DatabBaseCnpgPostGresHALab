@@ -49,7 +49,11 @@ The four database PVCs request 20 GiB in total while the source and restore clus
 
 ### Sizing assessment and next capacity gate
 
-The current four-VM footprint is a reasonable small learning-lab allocation on this 32 GiB host, but it leaves limited headroom for adding more guest operating systems and running database/backup workloads concurrently. The proposed six-VM K3s topology in the separate plan allocates 12 vCPU and approximately 19–19.5 GiB RAM. That RAM target is plausible on paper, but 12 allocated vCPU equals the host's 12 logical CPUs; CPU contention must be measured under load. Do not create the two additional server VMs or resize existing guests until a fresh host pressure, CPU, and free-disk baseline is captured.
+A follow-up live snapshot captured on 22 December 2026 at 23:14 CST (23 December UTC) measured Docker container usage at approximately 1.91 GiB, with Garage using about 21 MiB and the three kind containers using about 1.89 GiB. The Mac had 3.23 GiB of its 4 GiB swap allocation in use (78.9%); macOS reported 77% system-wide free-memory percentage, while `top` showed about 3.75 GiB in the compressor and 85.8% CPU idle in two samples. The four K3s guests showed 3.6–4.2 GiB available memory each and low load averages. These are point-in-time and differently scoped accounting views, not a complete additive memory budget. The host has CPU headroom in these samples, but swap occupancy requires trend monitoring. Keep the four-VM topology and Garage; do not add the two proposed server VMs until swap trend, sustained host pressure under backup/restore load, and free disk are rechecked. The proposed six-VM topology still allocates 12 vCPU across 12 host logical CPUs. See the [complete Mac/VMware/Docker sizing record](docs/mac-vmware-docker-resource-sizing.md).
+
+## Latest live host and Docker sizing
+
+The initial VM allocation inventory above is supplemented by a live Mac/VMware/Docker/K3s resource capture, including Docker kind containers, Garage, host CPU, swap, compressed memory, VMware process RSS, guest memory/load/disk, and PostgreSQL PVC requests: [Mac, VMware, Docker, and K3s Resource Sizing Snapshot](docs/mac-vmware-docker-resource-sizing.md). The snapshot is point-in-time and its memory accounting views must not be added together as if they were disjoint physical allocations.
 
 ## 1. Goals
 
