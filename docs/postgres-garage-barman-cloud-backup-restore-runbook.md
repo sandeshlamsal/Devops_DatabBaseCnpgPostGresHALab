@@ -1,6 +1,6 @@
 # Step-by-Step: CloudNativePG Backup and Restore with Garage S3
 
-**Status:** Manual physical backup and isolated restore PASSED. Scheduled backup is configured; its first execution is pending. PITR is not yet tested.  
+**Status:** Manual physical backup and isolated restore PASSED. Scheduled backup is configured; its first execution is pending. PITR has passed for the recorded recovery point.  
 **Observed implementation date:** 23 December 2026 UTC.  
 **Versions:** K3s v1.37.4+k3s1; CloudNativePG operator 1.31.0; PostgreSQL 19.0; Garage 2.6.0; Barman Cloud CNPG-I plugin 0.16.0.
 
@@ -521,13 +521,13 @@ Use the actual instance selected by Backup status; postgres-ha-1 was selected in
 - Source postgres-ha has three PostgreSQL 19.0 instances using asynchronous streaming replication.
 - Manual plugin-based base backup completed; ID 20261223T044243.
 - Backup metadata, data archive, and WAL objects were independently listed in Garage.
-- Daily ScheduledBackup is configured for 02:00 UTC; first execution is not yet verified.
+- Daily ScheduledBackup is configured for 02:00 UTC; one-time scheduled execution completed successfully; temporary schedule was removed.
 - Separate one-instance recovery cluster restored successfully.
 - Restored cluster became a primary; both application tables matched source rows and timestamps.
 
 ### Not yet implemented or verified
 - Successful first scheduled backup execution.
-- PITR to a selected timestamp between known transactions.
+- PITR to a selected timestamp between known transactions — PASS.
 - Measured RPO and RTO.
 - Independent off-Mac backup copy or failure domain.
 - Garage multi-node redundancy, retention lock, and lifecycle policy.
@@ -541,7 +541,7 @@ Use the actual instance selected by Backup status; postgres-ha-1 was selected in
 - Protect backup metadata and encryption keys; maintain recovery procedures independent of the failed database cluster.
 - Do not assume asynchronous replication provides zero data loss.
 
-## 12. Next test: point-in-time recovery
+## 12. PITR-01: point-in-time recovery — PASS
 
 PITR is the next unfinished exercise. Use a separate recovery Cluster and two or more known marker transactions around the intended target time. Record transaction timestamps, choose a target between them, restore, and verify the earlier marker exists while the later marker does not. Add exact PITR commands after the scheduled-backup run and intended WAL recovery boundary have been observed and validated.
 
@@ -553,3 +553,170 @@ PITR is the next unfinished exercise. Use a separate recovery Cluster and two or
 - [Barman Cloud object-store configuration](https://cloudnative-pg.io/plugin-barman-cloud/docs/object_stores/)
 - [Garage documentation](https://garagehq.deuxfleurs.fr/documentation/)
 - [Garage quick start](https://garagehq.deuxfleurs.fr/documentation/quick-start/)
+
+
+## PITR-01 — Point-in-time recovery to 2026-12-23T12:11:45Z
+
+**Result: PASS — recovery boundary verified by database contents (23 December 2026 UTC).**
+
+### Purpose and safety
+
+Restore the source physical backup and archived WAL to a timestamp between two known marker transactions. Recovery was performed into a new Cluster, `postgres-pitr-test`, with its own 5 GiB PVC. The source `postgres-ha` and the existing `postgres-restore-test` were not modified or deleted.
+
+### Preconditions and observed archive evidence
+
+- Source `postgres-ha` was healthy, 3/3, with primary `postgres-ha-3`.
+- Before-target marker: `pitr-marker-20261223-1212utc`, timestamp `2026-12-23 12:11:44.324934+00`.
+- Target: `2026-12-23T12:11:45Z`.
+- After-target marker: `pitr-after-target-20261223`, timestamp `2026-12-23 12:13:19.591136+00`.
+- The after-target transaction switched WAL to LSN `0/1B0001A0`.
+- Source `pg_stat_archiver` reported `archived_count=8`, last archived WAL `00000003000000000000001B`, last archived time `2026-12-23 12:13:20.790354+00`, `failed_count=1`, and last failed WAL `00000003.history`.
+- Garage independently listed `postgres-ha/postgres-ha/wals/0000000300000000/00000003000000000000001B.gz`, size 16,638 bytes, last modified `2026-12-23T12:13:20.551Z`.
+- The one historical timeline-history failure did not prevent subsequent timeline-3 WAL archival or this PITR recovery.
+
+### Commands used
+
+Marker transactions were executed against the source primary using `psql`. The after-target marker command was:
+
+```bash
+KCFG="$HOME/.kube/k3s-vmware.yaml"
+kubectl --kubeconfig="$KCFG" exec -i -n postgres-db postgres-ha-3 \
+  -c postgres -- psql -U postgres -d app -X -v ON_ERROR_STOP=1 <<'SQL'
+INSERT INTO public.lab_pitr_markers (marker_id, note)
+VALUES (
+    'pitr-after-target-20261223',
+    'Must NOT appear in the PITR restore targeted at 12:11:45 UTC'
+)
+RETURNING marker_id, created_at, note;
+
+SELECT pg_switch_wal() AS switched_to_lsn;
+SQL
+```
+
+The isolated recovery Cluster was created with:
+
+```yaml
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: postgres-pitr-test
+  namespace: postgres-db
+spec:
+  instances: 1
+  imageName: ghcr.io/cloudnative-pg/postgresql:19.0-system-trixie
+  storage:
+    storageClass: local-path
+    size: 5Gi
+  plugins:
+    - name: barman-cloud.cloudnative-pg.io
+      enabled: true
+      isWALArchiver: false
+      parameters:
+        barmanObjectName: garage-store
+  bootstrap:
+    recovery:
+      source: postgres-ha
+      recoveryTarget:
+        targetTime: "2026-12-23T12:11:45Z"
+  externalClusters:
+    - name: postgres-ha
+      plugin:
+        name: barman-cloud.cloudnative-pg.io
+        parameters:
+          barmanObjectName: garage-store
+          serverName: postgres-ha
+YAML
+```
+
+Apply and validate:
+
+```bash
+kubectl --kubeconfig="$KCFG" apply -f - <<'YAML'
+# The Cluster manifest shown above
+YAML
+
+KUBECONFIG="$KCFG" kubectl cnpg status postgres-pitr-test -n postgres-db
+
+kubectl --kubeconfig="$KCFG" exec -n postgres-db \
+  postgres-pitr-test-1 -c postgres -- \
+  psql -U postgres -d app -X -c "
+SELECT pg_is_in_recovery() AS is_in_recovery;
+SELECT marker_id, created_at, note
+FROM public.lab_pitr_markers
+ORDER BY created_at;
+"
+```
+
+### Actual observed output
+
+After-target marker insertion and WAL switch:
+
+```text
+         marker_id          |          created_at           |                             note
+----------------------------+-------------------------------+--------------------------------------------------------------
+ pitr-after-target-20261223 | 2026-12-23 12:13:19.591136+00 | Must NOT appear in the PITR restore targeted at 12:11:45 UTC
+(1 row)
+
+INSERT 0 1
+ switched_to_lsn
+-----------------
+ 0/1B0001A0
+(1 row)
+```
+
+Archive verification:
+
+```text
+ archived_count |    last_archived_wal     |      last_archived_time       | failed_count | last_failed_wal
+----------------+--------------------------+-------------------------------+--------------+------------------
+              8 | 00000003000000000000001B | 2026-12-23 12:13:20.790354+00 |            1 | 00000003.history
+(1 row)
+
+Key: postgres-ha/postgres-ha/wals/0000000300000000/00000003000000000000001B.gz
+LastModified: 2026-12-23T12:13:20.551Z
+Size: 16638
+```
+
+CNPG recovery status:
+
+```text
+Cluster Summary
+Name:                     postgres-db/postgres-pitr-test
+Primary instance:         postgres-pitr-test-1
+Status:                   Cluster in healthy state
+Instances:                1
+Ready instances:          1
+```
+
+PITR boundary query:
+
+```text
+ is_in_recovery
+----------------
+ f
+(1 row)
+
+          marker_id           |          created_at           |              note
+------------------------------+-------------------------------+---------------------------------
+ pitr-marker-20261223-1212utc | 2026-12-23 12:11:44.324934+00 | PITR recovery validation marker
+(1 row)
+```
+
+The after-target marker is absent from the restored result.
+
+Final cross-cluster health check:
+
+```text
+NAME                    INSTANCES   READY   STATUS                     PRIMARY
+postgres-ha             3           3       Cluster in healthy state   postgres-ha-3
+postgres-pitr-test      1           1       Cluster in healthy state   postgres-pitr-test-1
+postgres-restore-test   1           1       Cluster in healthy state   postgres-restore-test-1
+```
+
+All five PostgreSQL PVCs were Bound at 5 GiB. The source and earlier restore clusters remained healthy.
+
+### Interpretation, cleanup, and result
+
+The restored database contains the transaction committed before the requested target and excludes the transaction committed after it. `pg_is_in_recovery()=f` confirms the restored instance completed recovery and was promoted. **PITR-01 PASS.**
+
+No cleanup was performed. Keep `postgres-pitr-test` and `postgres-restore-test` as evidence until the user explicitly requests cleanup. Independent off-Mac DR remains untested; Garage is a single-node service on the same Mac.
