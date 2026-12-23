@@ -1,10 +1,10 @@
 # PostgreSQL Backups: S3 Object Storage with Garage on the Mac
 
-**Status:** Garage and Barman Cloud plugin integrated; WAL archive independently verified; first manual base backup started, completion pending  
+**Status (updated 23 December 2026):** Garage and Barman Cloud integrated; manual physical backup completed and independently verified; separate restore completed with application data match; daily ScheduledBackup configured but first execution pending; PITR not tested.  
 **Last updated:** 23 December 2026  
 **Current lab:** VMware Fusion on one Intel MacBook Pro, K3s `v1.37.4+k3s1`, CloudNativePG operator `1.31.0`, PostgreSQL cluster `postgres-ha` (3 instances)
 
-> This document separates verified lab implementation from remaining work and production guidance. A working S3 endpoint or WAL object does not mean PostgreSQL base backup or disaster recovery is complete. The detailed execution timeline and command-by-command evidence are maintained in [the Garage + Barman Cloud implementation log](postgres-garage-barman-cloud-implementation-log.md).
+> This document separates verified lab implementation from remaining work and production guidance. The detailed execution procedure is in the [step-by-step backup and restore runbook](postgres-garage-barman-cloud-backup-restore-runbook.md); the chronological evidence is in [the Garage + Barman Cloud implementation log](postgres-garage-barman-cloud-implementation-log.md). The 23 December 2026 completion update at the end supersedes earlier pending statements in this design record.
 
 ## 1. Why PostgreSQL needs object storage
 
@@ -267,3 +267,45 @@ No unchecked item should be marked complete without command output or other veri
 - [Garage quick start](https://garagehq.deuxfleurs.fr/documentation/quick-start/)
 - [Garage Docker image](https://hub.docker.com/r/dxflrs/garage)
 - [Docker documentation](https://docs.docker.com/)
+
+
+## 10. Implementation status update — 23 December 2026 UTC
+
+This dated update supersedes earlier statements in this design document that the manual backup, scheduled backup, or restore were still pending.
+
+### Completed manual backup
+
+The Backup resource postgres-db/postgres-ha-first-manual reached phase completed. Its backup ID is 20261223T044243; backup name backup-20261223044242; timeline 2; PostgreSQL major version 19; online backup true; begin LSN 0/11004778; end LSN 0/120000E0; begin WAL 000000020000000000000011; end WAL 000000020000000000000012. The operation ran from 2026-12-23T04:42:43Z to 2026-12-23T04:42:49Z. Plugin logs reported backup completion.
+
+### Independently verified Garage objects
+
+Using the workload credentials from the Kubernetes Secret, the recursive S3 listing showed backup.info and data.tar.gz under base/20261223T044243, plus WAL objects 000000000000000000000010.gz, 000000000000000000000011.gz, and 000000000000000000000012.gz under the timeline-2 WAL prefix (full object keys and exact commands are in the runbook). Five objects were listed, approximately 4.0 MiB total.
+
+### ScheduledBackup configuration
+
+Resource postgres-db/postgres-ha-daily is configured for 0 0 2 * * * (daily at 02:00:00 UTC), method plugin, plugin barman-cloud.cloudnative-pg.io, target prefer-standby, and backupOwnerReference self. Its lastCheckTime was present, but the first scheduled Backup had not yet completed at final evidence capture. First execution was due by 2026-12-24T02:00:00Z.
+
+### Isolated restore and data validation
+
+A separate Cluster postgres-db/postgres-restore-test was restored using backup ID 20261223T044243. It reached healthy state with one Ready PostgreSQL 19.0 instance. Both source postgres-ha-2 and restored postgres-restore-test-1 reported pg_is_in_recovery()=false. Both listed databases app, postgres, template1 and the application tables public.ha_lab_test and public.ha_failover_test. Their exact rows and timestamps matched:
+- ha_lab_test: CNPG replication test, created_at 2026-12-21 20:48:52.186907+00.
+- ha_failover_test: worker1-down-test, created_at 2026-12-22 01:30:12.582563+00.
+
+The restore Cluster must retain the Barman plugin in spec.plugins with enabled=true and isWALArchiver=false. Omitting the plugin declaration initially caused PodSpec drift because the plugins volume was removed; adding the plugin declaration corrected the reconciliation and the Pod became healthy.
+
+### Updated status
+
+- [x] ObjectStore and source plugin WAL archiving configured.
+- [x] WAL upload independently verified (at least one WAL object; continuous long-term health still needs monitoring).
+- [x] Manual physical Backup completed.
+- [x] Base-backup metadata and data archive independently verified in Garage.
+- [x] ScheduledBackup resource configured.
+- [x] Separate restore Cluster healthy and application data compared successfully.
+- [ ] First scheduled Backup execution reaches completed.
+- [ ] PITR tested to a selected timestamp.
+- [ ] RPO/RTO measured.
+- [ ] Independent off-Mac copy/failure domain tested.
+
+### Lab limitations remain
+
+Garage is a single-node service with replication factor 1 on the same Mac as the K3s and PostgreSQL VMs; the endpoint uses HTTP on the private VMware network. This is not independent disaster recovery. The source cluster uses asynchronous streaming replication. Sustained WAL continuity, scheduled execution, PITR, RPO/RTO, and off-Mac recovery remain pending. See the runbook for the complete step-by-step commands, manifests, verification, troubleshooting, and production guidance.
