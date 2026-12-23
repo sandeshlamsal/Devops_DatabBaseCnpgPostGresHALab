@@ -11,7 +11,7 @@ This document records observed Phase 0 evidence. It does not convert planned cap
 
 Phase 0 establishes the live cluster state, recoverability evidence, storage failure boundary, and host capacity before considering a disruptive primary-worker outage.
 
-The Phase 0 exit gate is not yet met. The first scheduled backup must complete and be verified, and the cluster/backup state must be refreshed immediately before any disruptive test. Explicit user approval for HA-02 is a separate requirement.
+The Phase 0 exit gate is not yet met. A one-time scheduled-backup execution has completed and been verified, but PITR and independent off-host DR remain untested. The cluster/backup state must be refreshed immediately before any disruptive test. Explicit user approval for HA-02 is a separate requirement.
 
 ## 2. Checkpoint 1 — Kubernetes and CNPG baseline
 
@@ -49,7 +49,7 @@ A separate HA-04 transaction through the RW Service created a temporary table, i
 
 ## 3. Checkpoint 2 — Scheduled backup, backup resource, and CNPG status
 
-**Result: MANUAL BACKUP PASS; SCHEDULED BACKUP PENDING.**
+**Result: MANUAL BACKUP PASS; ONE-TIME SCHEDULED EXECUTION PASS; NO RECURRING SCHEDULE CURRENTLY INSTALLED.**
 
 Observed ScheduledBackup `postgres-ha-daily`:
 
@@ -78,7 +78,28 @@ CNPG status at the captured check:
 - Last archived WAL was `000000030000000000000019` at `2026-12-23T05:55:54.852236Z`.
 - A timeline-history archive attempt for `00000003.history` had failed at `2026-12-23T05:35:53.772193Z`; later timeline-3 WAL objects uploaded successfully.
 
-The first scheduled execution was not yet verified. The next configured 02:00 UTC run after the captured 06:05 UTC time on 23 December was expected at 02:00 UTC on 24 December (20:00 CST on 23 December). Verify the actual run rather than assuming the schedule executed.
+### One-time scheduled-backup execution test — PASS (23 December 2026)
+
+The ScheduledBackup was temporarily patched for a near-term test:
+
+- Temporary schedule: `0 58 11 * * *` (11:58:00 UTC on 23 December 2026).
+- `backupOwnerReference` was changed from `self` to `cluster` before execution so the Backup resource would remain owned by the PostgreSQL Cluster after deleting the temporary ScheduledBackup.
+- The ScheduledBackup status subsequently reported `lastCheckTime` and `lastScheduleTime` as `2026-12-23T11:58:00Z`, with next schedule time `2026-12-24T11:58:00Z`.
+- CNPG created Backup resource `postgres-ha-daily-20261223115800`, method `plugin`, cluster `postgres-ha`, phase `completed`.
+- The temporary ScheduledBackup `postgres-ha-daily` was deleted after the backup completed.
+- A subsequent read-only listing showed both `postgres-ha-daily-20261223115800` and `postgres-ha-first-manual` still present with phase `completed`; no ScheduledBackup resources remained in `postgres-db`.
+
+**Result: PASS.** The scheduled trigger created a completed Backup resource, and changing ownership to `cluster` preserved that resource after schedule deletion. This verifies the CNPG scheduling path and Backup CR lifecycle; it does not independently prove PITR, full object completeness, or off-host disaster recovery.
+
+The temporary patch was:
+
+```bash
+kubectl --kubeconfig="$KCFG" patch scheduledbackup postgres-ha-daily \
+  -n postgres-db --type=merge \
+  -p '{"spec":{"schedule":"0 58 11 * * *","backupOwnerReference":"cluster"}}'
+```
+
+No recurring ScheduledBackup is currently installed; the temporary resource was deleted after the successful test.
 
 ## 4. Checkpoint 3 — WAL archiver observation
 
