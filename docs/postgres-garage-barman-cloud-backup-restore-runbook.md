@@ -318,7 +318,7 @@ ssh k3s-server 'sudo -n kubectl get scheduledbackup postgres-ha-daily -n postgre
 
 CNPG's six-field schedule is seconds, minutes, hours, day, month, weekday. The expression 0 0 2 * * * means daily at 02:00:00 UTC. prefer-standby asks CNPG to prefer a standby when possible.
 
-Observed resource: postgres-db/postgres-ha-daily; plugin method; target prefer-standby; backupOwnerReference self. At final evidence capture lastCheckTime existed but no scheduled Backup had completed. First run was due by 2026-12-24T02:00:00Z. A configured schedule is not proof of execution; verify a new Backup resource and completed phase after the due time.
+**Earlier pre-execution observation:** resource `postgres-db/postgres-ha-daily` used the plugin method, target `prefer-standby`, and `backupOwnerReference: self`. At that snapshot no scheduled Backup had completed and the next run was due later. The subsequent one-time trigger, completed Backup, and deletion of the temporary schedule are recorded in the execution evidence below; no recurring schedule remains.
 
 ## 7. Restore into a separate cluster
 
