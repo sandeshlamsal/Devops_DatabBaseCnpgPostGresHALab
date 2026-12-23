@@ -1,4 +1,4 @@
-> **Current status (23 December 2026 UTC):** The active VMware Fusion lab has four Ubuntu VMs on one Intel MacBook Pro: one SQLite-backed K3s server and three workers. Each VM is configured with 2 vCPU, approximately 5.2 GiB RAM, and a 30 GB virtual disk (28 GiB guest root filesystem); aggregate allocation is 8 vCPU, approximately 20.8 GiB RAM, and 120 GB nominal virtual disk. The host has 12 logical CPUs and 32 GiB RAM. CNPG operator 1.31.0 manages the healthy three-instance PostgreSQL 19.0 cluster `postgres-ha` (3/3 Ready; asynchronous streaming replication). Verified VMware HA exercises now include HA-01 worker1 replica-node outage/recovery, HA-03 controlled primary switchover (timeline 2 to 3), and HA-04 new-client reconnection plus temporary-table write/read/rollback through `postgres-ha-rw` after promotion. HA-04 reached the promoted primary at `10.42.4.8` as database user `app`. This verifies a new connection after role change, not survival of an already-open TCP session. HA-02 (primary-worker outage) remains unrun. The separate persistent application-table authorization/write workflow remains distinct and is not claimed complete. **Backup/recovery milestone:** Garage v2.6.0 runs as a single-node Docker service on the Mac. Barman Cloud CNPG-I plugin 0.16.0 and cert-manager 1.22.0 are installed. ObjectStore `garage-store` and source WAL archiving are configured. A manual physical backup completed (backup ID `20261223T044243`); backup metadata, data archive, and WAL objects were independently listed in Garage. A separate one-instance Cluster `postgres-restore-test` restored successfully and became a primary. Source and restored databases, tables, and exact rows/timestamps in `ha_lab_test` and `ha_failover_test` matched. Daily ScheduledBackup `postgres-ha-daily` is configured for 02:00 UTC; its first scheduled execution is still pending. **Not yet verified:** PITR, measured RPO/RTO, continuous WAL archival over a sustained interval, and independent off-Mac disaster recovery. Garage has replication factor 1 and shares the Mac failure domain with the VMs. See the [VMware sizing and HA test log](docs/vmware-k3s-ha-test-log.md) and [Garage + Barman Cloud backup/restore runbook](docs/postgres-garage-barman-cloud-backup-restore-runbook.md).
+> **Current status (23 December 2026 UTC):** The active VMware Fusion lab has four Ubuntu VMs on one Intel Mac: one SQLite-backed K3s server and three workers. Each VM has 2 vCPU, approximately 5.2 GiB RAM, and a 30 GB virtual disk; aggregate allocation is 8 vCPU and approximately 20.8 GiB RAM on a 12-logical-CPU, 32 GiB host. CNPG 1.31.0 manages the healthy three-instance PostgreSQL 19.0 source Cluster `postgres-ha` (3/3 Ready; asynchronous replication). HA-01 (replica-worker outage/recovery), HA-03 (controlled switchover, timeline 2 to 3), and HA-04 (new-client reconnection and temporary transaction through `postgres-ha-rw`) passed. HA-02 (primary-worker outage) remains NOT RUN; the persistent application-table authorization/write workflow is also not claimed complete. **Backup/recovery:** Garage v2.6.0 is a single-node service on the same Mac. Manual physical backup `20261223T044243`, isolated physical restore (`postgres-restore-test`), one-time ScheduledBackup execution (`20261223T115801`), and PITR-01 at `2026-12-23T12:11:45Z` all passed. The temporary ScheduledBackup was deleted after execution; no recurring schedule is installed. WAL continuity remains PARTIAL / NOT ACCEPTED; measured RPO/RTO and independent off-Mac DR are NOT RUN. Garage replication factor is 1 and shares the Mac failure domain. The PITR restore `postgres-pitr-test` is retained as evidence. See the [master test plan](docs/test-plan/master-ha-dr-test-plan.md), [Phase 0 checkpoint](docs/phase-0-baseline-capacity-data-protection-checkpoint.md), [VMware test log](docs/vmware-k3s-ha-test-log.md), and [backup/restore runbook](docs/postgres-garage-barman-cloud-backup-restore-runbook.md).
 
 ## Current VMware HA test status (23 December 2026 UTC)
 
@@ -27,7 +27,7 @@ Use these documents for current VMware implementation facts and future test exec
 | Isolated etcd quorum exercise (planned) | [Logical etcd quorum lab](docs/etcd-quorum-logical-lab.md) |
 | Garage/Barman implementation history | [Backup implementation log](docs/postgres-garage-barman-cloud-implementation-log.md) |
 
-**Current next work:** complete Phase 0 capacity and backup checks in the master test plan, verify the scheduled backup and timeline-3 WAL archival, then decide whether to execute HA-02. No disruptive test is authorized by documentation alone.
+**Current next work (sequence):** reconcile and validate the test documentation (this stage); then measure WAL continuity and establish an RPO/RTO baseline; review operator HA; assess three-server K3s/embedded-etcd HA against host capacity; evaluate storage HA; and plan independent DR. HA-02 remains a separate disruptive test requiring explicit approval. No VM shutdown or failure injection is authorized by this roadmap.
 
 
 ## Lab platform evolution: Multipass to VMware Fusion
@@ -277,11 +277,14 @@ We will implement one phase at a time and record the exact commands, configurati
 - [x] Verify successful WAL archive activity and independently list WAL objects in Garage (sustained continuity monitoring remains).
 - [x] Complete manual plugin-based physical backup postgres-ha-first-manual; backup ID 20261223T044243.
 - [x] Independently verify backup.info, data.tar.gz, and WAL objects in Garage.
-- [x] Configure daily ScheduledBackup postgres-ha-daily for 02:00 UTC (first scheduled execution not yet verified).
+- [x] Execute a one-time ScheduledBackup trigger and verify completed Backup `postgres-ha-daily-20261223115800` (backup ID `20261223T115801`); temporary ScheduledBackup removed afterward.
 - [x] Restore backup into separate Cluster postgres-restore-test; verify healthy 1/1 primary.
 - [x] Compare databases, application tables, and exact rows/timestamps with source; both test tables matched.
-- [ ] Verify first scheduled backup execution reaches completed.
-- [ ] Perform PITR to a timestamp between known marker transactions and verify recovery boundary.
+- [x] Verify one-time scheduled Backup reaches completed and its Garage objects are visible.
+- [x] Perform isolated PITR to `2026-12-23T12:11:45Z`; before-target marker present and after-target marker absent.
+- [ ] Establish sustained WAL continuity over a defined interval.
+- [ ] Measure backup duration, WAL archive delay, restore duration, and observed RPO/RTO.
+- [ ] Evaluate independent off-Mac backup copy and failure domain.
 - [ ] Measure backup duration, WAL archive delay, restore duration, and observed RPO/RTO.
 - [ ] Evaluate independent off-Mac backup copy and failure domain.
 
@@ -373,7 +376,7 @@ The Mac must be powered on, awake, and connected to Tailscale. We will not expos
 
 ---
 
-**Current next step (backup/recovery phase):** Verify that the first scheduled backup runs and reaches completed, then perform a separate-cluster PITR test using known marker transactions. The manual physical backup and isolated restore are already verified; do not repeat them or alter the healthy source cluster.
+**Current backup/recovery status:** the one-time scheduled execution, separate-cluster physical restore, and isolated PITR test are complete and documented. No recurring ScheduledBackup is installed. WAL continuity is only partially evidenced; RPO/RTO and independent off-Mac DR remain unverified. See the authoritative [master test plan](docs/test-plan/master-ha-dr-test-plan.md) for the next execution sequence. Do not repeat completed restores or alter retained evidence clusters without an explicit cleanup decision.
 
 
 ## 10. Current build progress and verified configuration (19 December 2026)
@@ -2423,7 +2426,7 @@ Never put secret values, access keys, passwords, or private encryption material 
 8. Measure RPO/RTO, tune backup frequency/retention, and repeat the drill.
 9. If stronger site resilience is required, test a second-region or second-environment restore and application cutover.
 
-**Current DR implementation status:** no independent backup destination, recurring base backup, WAL archive, PITR restore, or full-environment disaster recovery has been confirmed in this lab. These remain planned work. Do not call the environment disaster-recovery ready until independent backups have been restored successfully and the recovery runbook has been rehearsed.
+**Historical planning note — superseded by the VMware implementation records at the top of this README and the authoritative backup/restore runbook:** this section was written before Garage, Barman Cloud, physical restore, and PITR were implemented. Current verified lab facts are a same-Mac Garage destination, one completed manual backup, one successful one-time ScheduledBackup execution, one separate physical restore, and one successful isolated PITR test. There is still no independent backup failure domain, no recurring ScheduledBackup currently installed, no accepted sustained-WAL-continuity result, and no measured RPO/RTO. DR readiness is not established.
 
 
 ## 20. Consolidated PostgreSQL HA, Resilience, and DR Failure-Scenario Plan
