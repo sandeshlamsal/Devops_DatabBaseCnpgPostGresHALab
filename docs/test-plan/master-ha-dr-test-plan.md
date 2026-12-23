@@ -56,8 +56,9 @@ The repository README is the navigation and high-level status page. This documen
 - Manual physical backup `postgres-ha-first-manual` completed; backup ID `20261223T044243`.
 - Separate Cluster `postgres-restore-test` restored successfully and reached 1/1 healthy.
 - Source and restored database/table inventory and selected exact rows/timestamps matched.
-- Daily ScheduledBackup `postgres-ha-daily` is configured for 02:00 UTC; first scheduled execution was pending at the last recorded check.
-- PITR, sustained WAL continuity, measured RPO/RTO, and independent off-Mac DR are not verified.
+- A one-time ScheduledBackup trigger completed as Backup `postgres-ha-daily-20261223115800`, backup ID `20261223T115801`; the temporary ScheduledBackup was deleted afterward. No recurring schedule is currently installed.
+- PITR-01 passed at `2026-12-23T12:11:45Z` in isolated Cluster `postgres-pitr-test` using before/after marker validation.
+- Sustained WAL continuity remains PARTIAL / NOT ACCEPTED; measured RPO/RTO and independent off-Mac DR are NOT RUN.
 
 ## 3. Current VMware test register
 
@@ -71,9 +72,9 @@ The repository README is the navigation and high-level status page. This documen
 | BAK-01 | Manual physical backup to Garage | **PASS** | Backup completed and metadata, base archive, and WAL objects were independently listed. |
 | REST-01 | Restore backup to a separate CNPG Cluster | **PASS** | `postgres-restore-test` reached healthy 1/1. |
 | REST-02 | Compare restored database and selected application data with source | **PASS** | Database/table inventory and exact selected rows/timestamps matched. |
-| SCH-01 | First scheduled backup execution | **PENDING** | Schedule is configured for 02:00 UTC; verify an actual scheduled Backup resource completes. |
+| SCH-01 | One-time ScheduledBackup execution | **PASS** | Backup `postgres-ha-daily-20261223115800`, backup ID `20261223T115801`, reached completed; temporary schedule subsequently deleted. No recurring schedule remains. |
 | WAL-01 | Sustained WAL archival and recoverability across a measured interval | **PARTIAL / NOT ACCEPTED** | Individual WAL objects were observed; sustained continuity and restore use of the interval are not proven. |
-| PITR-01 | Point-in-time restore to a selected timestamp/LSN boundary | **NOT RUN** | Requires a known base backup, WAL coverage, marker transactions, and isolated restore target. |
+| PITR-01 | Point-in-time restore to a selected timestamp/LSN boundary | **PASS** | Isolated `postgres-pitr-test` restored to `2026-12-23T12:11:45Z`; before-target marker present, after-target marker absent, recovery completed. This proves the tested point only. |
 | RPO/RTO-01 | Measure data-loss window and recovery duration | **NOT RUN** | No defensible measured RPO/RTO currently exists. |
 | DR-01 | Restore from an independent off-Mac failure domain | **NOT RUN** | Garage is on the same Mac and has replication factor 1. |
 | OP-HA-01 | CNPG operator interruption / leader-election recovery with multiple replicas | **NOT RUN** | Operator HA not implemented. |
@@ -88,21 +89,21 @@ Historical Multipass test IDs and results are not interchangeable with these VMw
 
 **Purpose:** establish a safe baseline before disruptive tests or adding VMs.
 
-**Latest recorded outcome (23 December 2026): PARTIAL.** The read-only baseline, Garage S3 object listing, host capacity sample, and PVC/PV node-affinity mapping were completed. The manual backup and isolated restore are verified. The first scheduled backup is still pending; therefore the Phase 0 exit gate is not met.
+**Latest recorded outcome (23 December 2026): PARTIAL.** The read-only baseline, Garage S3 object listing, host capacity sample, and PVC/PV node-affinity mapping were completed. Manual backup, isolated physical restore, one-time ScheduledBackup execution, and PITR-01 are verified. WAL continuity remains partial, no recurring ScheduledBackup is installed, and independent off-Mac DR is untested; therefore the Phase 0 exit gate remains not met.
 
 Detailed commands, evidence, limitations, and observed values are recorded in the [Phase 0 checkpoint](../phase-0-baseline-capacity-data-protection-checkpoint.md). Key findings:
 
 - All four K3s nodes were Ready; source Cluster `postgres-ha` was healthy 3/3 at the captured snapshot. Primary was `postgres-ha-3` on worker3 at that time; re-discover live roles before any test.
 - Manual backup `postgres-ha-first-manual` completed (backup ID `20261223T044243`). Separate restore Cluster `postgres-restore-test` restored successfully.
 - Garage v2.6.0 was healthy as a single node; `cnpg-backups` contained 16 objects (4.5 MB). A temporary command-scoped Garage credential override enabled successful S3 object listing. The earlier AccessDenied was caused by the local AWS CLI using a different credential source/key; no CNPG Secret change was needed.
-- Selected timeline-3 WAL objects and the timeline history object were present. This does not establish sustained WAL continuity or PITR.
+- Selected timeline-3 WAL objects and the timeline history object were present. A later isolated PITR test passed for one target timestamp, but selected objects and one successful PITR do not establish sustained WAL continuity across a defined interval.
 - Mac capacity samples showed 77% free memory pressure, low CPU load, approximately 2.5 MiB swap-ins over a 60-second sample, and no swap-outs during that sample. Keep the four-VM topology; do not infer that two additional VMs are safe from one snapshot.
 - Source PVCs are 5 GiB RWO `local-path` volumes with required node affinity to their individual workers. PV reclaim policy is `Delete`. Restore-test PVC is on worker1. This is node-local storage, not storage HA; preserve source PVCs.
 - HA-04's temporary SQL transaction was rolled back; it did not test persistent application-table authorization.
 
 Required remaining checks:
 
-1. Verify the first scheduled Backup resource reaches `completed` and its objects are visible.
+1. Reconcile the remaining WAL continuity evidence and define a measured observation interval; do not infer continuity from selected objects.
 2. Recheck current node/cluster health, primary and replica placement, replication state, and PVC/PV mapping immediately before any disruptive test.
 3. Recheck host memory pressure, swap trend, CPU/load, and free disk.
 4. Confirm no backup, restore, upgrade, storage migration, or unrelated maintenance is active.
@@ -114,14 +115,12 @@ Required remaining checks:
 
 ### Phase 1 — Complete backup and recovery evidence
 
-1. Verify the first scheduled backup completes and its objects are visible.
-2. Verify timeline-3 WAL archival after the controlled switchover, then observe archival over a defined interval.
-3. Perform PITR to an isolated restore Cluster using marker transactions before and after the target time.
-4. Compare expected database/table/row boundaries after PITR.
-5. Record timestamps and compute measured recovery duration and observed data-loss boundary.
-6. Document Garage's single-host limitation; design an independent copy before claiming DR.
+1. Verify WAL archival continuously over a defined interval and document any gaps/errors; the existing PITR pass validates one point, not a sustained recovery window.
+2. Define and measure backup duration, restore duration, and the observed data-loss boundary; do not label unmeasured values as RPO/RTO.
+3. Decide whether to install a recurring ScheduledBackup after reviewing cadence/retention; the previous temporary schedule was removed.
+4. Document Garage's same-Mac limitation and plan an independent copy before claiming DR.
 
-**Exit gate:** scheduled backup and PITR are repeatable, WAL coverage is proven by restore, and the evidence states exactly what remains same-host.
+**Exit gate:** backup execution and a point-in-time restore are evidenced; WAL continuity is demonstrated across a defined interval and used in a recovery validation; recovery duration/data-loss observations are recorded; and the same-host limitation is explicit. Independent off-Mac DR remains a separate later gate.
 
 ### Phase 2 — HA-02 primary-worker outage
 
