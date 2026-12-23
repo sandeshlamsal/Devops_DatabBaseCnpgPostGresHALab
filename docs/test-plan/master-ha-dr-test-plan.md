@@ -220,10 +220,12 @@ Record the following for every execution:
 
 ## 7. Immediate next work
 
-1. Reconcile this plan and the README navigation/status records.
-2. Complete the Phase 0 host swap-trend/free-disk check and verify the first scheduled backup.
-3. Confirm timeline-3 WAL archival over a measured interval.
-4. Only then decide whether to execute HA-02. HA-02 is a disruptive test and is not authorized merely by documenting it.
+1. Continue documentation consistency checks against the verified lab evidence; the README, test plan, Phase 0 checkpoint, VMware test log, and backup/restore runbook have been reconciled for the current backup/PITR results.
+2. Measure WAL continuity over a defined interval and record gaps/errors; existing selected-object checks and the single PITR pass do not prove sustained continuity.
+3. Establish defensible recovery measurements (backup duration, restore duration, and observed data-loss boundary) before assigning RPO/RTO values.
+4. Review CNPG operator HA, then assess three-server K3s embedded-etcd HA against current host capacity before adding VMs.
+5. Evaluate storage HA and independent off-Mac DR as separate failure-domain workstreams.
+6. HA-02 remains a separately gated disruptive test. Do not execute it unless the user explicitly approves the specific primary-worker outage after fresh prechecks.
 
 
 ### PITR-01 — Point-in-time recovery — PASS (23 December 2026 UTC)
