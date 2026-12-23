@@ -3781,6 +3781,60 @@ Keep this actual K3s embedded-etcd plan separate from the standalone three-proce
 
 ## 28. PostgreSQL backups: Garage S3 object storage and Barman Cloud
 
+### 28.1 How cert-manager works and why this lab uses it
+
+**cert-manager is a Kubernetes certificate lifecycle controller.** It automates requesting, issuing, storing, renewing, and (where configured) distributing TLS certificates. It does not create a public certificate authority automatically, encrypt PostgreSQL data by itself, or replace Kubernetes Secrets and RBAC.
+
+The main resources and components are:
+
+| Component | Responsibility |
+|---|---|
+| `Issuer` | Defines a certificate issuer within one namespace. |
+| `ClusterIssuer` | Defines an issuer that can be referenced across namespaces. |
+| `Certificate` | Declares the requested DNS names, issuer, validity settings, and target Secret. |
+| cert-manager controller | Watches certificate resources, creates certificate requests, talks to the selected issuer, and renews certificates before expiry. |
+| cert-manager webhook | Validates and defaults cert-manager API resources; the Kubernetes API server communicates with it using TLS. |
+| CA injector (`cainjector`) | Copies CA bundles into annotated webhook/API-service configurations so Kubernetes can trust their serving certificates. |
+
+**Typical lifecycle:** an administrator creates an `Issuer` or `ClusterIssuer`, then a `Certificate` resource. cert-manager generates a private key and CertificateRequest, asks the selected issuer to sign it, and stores the resulting certificate and key in the named Kubernetes TLS Secret. It monitors expiry and renews/reissues the certificate when needed. Workloads consume the Secret; the exact reload behavior depends on the workload.
+
+**Why it is needed for this backup integration:** the Barman Cloud CNPG-I plugin runs as a separate Kubernetes service. CloudNativePG secures operator-to-plugin communication with mutual TLS (mTLS), so both sides authenticate using certificates. The plugin installation creates certificate resources and an issuer; cert-manager is the recommended way to manage those certificates and their lifecycle. You can supply your own certificate bundles instead, but that requires managing issuance, trust, renewal, and rotation yourself.
+
+**What cert-manager will and will not do in this lab:**
+
+- It will provide the certificate automation needed for the Barman Cloud plugin's secure operator/plugin channel.
+- It will not create the Garage S3 access key, store the S3 credentials for us, configure WAL archiving, or perform PostgreSQL backups.
+- It will not automatically enable TLS for the Garage HTTP endpoint or PostgreSQL client connections.
+- Installing cert-manager alone does not prove that the plugin mTLS path works; we must install the plugin, inspect its Certificate/Secret resources, and verify its deployment and plugin registration.
+
+For this lab, the intended flow is:
+
+```text
+Kubernetes API
+   |
+   +-- cert-manager CRDs and webhook
+   |
+   +-- Issuer / Certificate resources created for Barman Cloud
+             |
+             v
+       cert-manager controller
+             |
+             v
+       TLS Secrets (client and server certificates)
+             |
+             v
+CloudNativePG operator <==== mTLS ====> Barman Cloud plugin
+                                           |
+                                           v
+                                     Garage S3 API
+```
+
+This is a conceptual flow; the actual Secret names and Certificate resources are created by the selected plugin release and must be verified from the installed manifests.
+
+**Lab versus production:** the plugin's self-signed issuer is suitable for establishing a scoped trust relationship inside this lab. Production PKI should use an approved issuer and explicit certificate lifecycle, access-control, trust-distribution, backup, and rotation policies. Do not treat a self-signed issuer as a publicly trusted certificate authority.
+
+Official references: [cert-manager concepts](https://cert-manager.io/docs/concepts/), [Certificate resources](https://cert-manager.io/docs/usage/certificate/), [Issuer and ClusterIssuer](https://cert-manager.io/docs/concepts/issuer/), [Barman Cloud plugin requirements](https://cloudnative-pg.io/plugin-barman-cloud/docs/intro/), and [CloudNativePG plugin mTLS](https://cloudnative-pg.io/documentation/current/cnpg_i/).
+
 The current object-store deployment is **Garage v2.6.0 in Docker on the Mac**. RustFS was attempted first, but its readiness endpoint remained degraded: storage and IAM were unavailable, storage read/write quorum was false, and logs reported no formatted disks (`formats_total: 2`, `formats_present: 0`). RustFS was stopped and the entire `~/rustfs` directory (approximately 10 GiB, including source/build output, data, logs, and local credential files) was removed on 22 December 2026. No RustFS process or listener remained on ports 9000/9001.
 
 Garage is running as container `garage-s3` from pinned image `dxflrs/garage:v2.6.0`. Its persistent host paths are `~/garage-s3/meta` and `~/garage-s3/data`; configuration and a private environment file are stored under `~/garage-s3`. The Garage S3 endpoint is `http://172.16.204.1:3900`, region `garage`, and bucket `cnpg-backups`. The S3 API is published on the VMware-facing Mac address; the admin API is bound to Mac loopback at `127.0.0.1:3903`. Garage reports one healthy node and replication factor 1.
