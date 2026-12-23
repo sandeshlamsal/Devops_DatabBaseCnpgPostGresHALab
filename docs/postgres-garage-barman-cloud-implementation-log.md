@@ -1,10 +1,10 @@
 # Garage + Barman Cloud: PostgreSQL Backup Implementation Log
 
-**Status:** WAL archiving verified in Garage; first manual base backup started but not yet confirmed complete  
+**Status (updated 23 December 2026):** Manual physical backup completed and independently verified in Garage; isolated restore completed and application data matched. Daily ScheduledBackup configured, first execution pending; PITR not tested.  
 **Last updated:** 23 December 2026  
 **Scope:** Current lab implementation and evidence only. Production recommendations are separated below.
 
-> This is the step-by-step execution record. A started backup is not a completed backup, and an uploaded WAL file is not by itself a recoverable PostgreSQL backup.
+> This is the chronological execution record. Earlier entries preserve what was known at the time and are superseded where noted by the 23 December 2026 completion update at the end. A started backup is not a completed backup, and an uploaded WAL file alone is not a recoverable PostgreSQL backup.
 
 ## 1. Current lab topology
 
@@ -299,3 +299,89 @@ If the terminal session has ended, re-export credentials securely from the Kuber
 ## 7. Related design document
 
 See [PostgreSQL backups: S3 object storage with Garage](postgres-s3-object-storage-minio-design.md) for architecture, component roles, security notes, and production-versus-lab considerations.
+
+
+## 8. Completion update — 23 December 2026 UTC
+
+This addendum supersedes the earlier pending status in Steps 8 and 3. The complete reproducible procedure, manifests, commands, verification output, troubleshooting, and production comparison are now in the [step-by-step backup and restore runbook](postgres-garage-barman-cloud-backup-restore-runbook.md).
+
+### 8.1 Manual base backup completed
+
+The Backup resource postgres-db/postgres-ha-first-manual reached phase completed using method plugin and plugin barman-cloud.cloudnative-pg.io.
+
+| Field | Verified result |
+|---|---|
+| Backup ID | 20261223T044243 |
+| Backup name | backup-20261223044242 |
+| Timeline | 2 |
+| PostgreSQL major version | 19 |
+| Online | true |
+| Begin LSN / WAL | 0/11004778 / 000000020000000000000011 |
+| End LSN / WAL | 0/120000E0 / 000000020000000000000012 |
+| Start / completion | 2026-12-23T04:42:43Z / 2026-12-23T04:42:49Z |
+| Plugin | 0.16.0 |
+
+Plugin logs reported Completed barman-cloud-backup and Backup completed.
+
+### 8.2 Independent Garage object verification
+
+Using the workload credentials referenced by Kubernetes Secret postgres-db/garage-s3-credentials, the recursive Garage listing returned five objects (approximately 4.0 MiB total):
+
+~~~text
+postgres-ha/postgres-ha/base/20261223T044243/backup.info
+postgres-ha/postgres-ha/base/20261223T044243/data.tar.gz
+postgres-ha/postgres-ha/wals/0000000200000000/000000020000000000000010.gz
+postgres-ha/postgres-ha/wals/0000000200000000/000000020000000000000011.gz
+postgres-ha/postgres-ha/wals/0000000200000000/000000020000000000000012.gz
+~~~
+
+The base-backup metadata and data archive and the listed WAL objects were independently visible in Garage.
+
+### 8.3 Scheduled backup configured
+
+Created postgres-db/postgres-ha-daily with:
+- Schedule: 0 0 2 * * * (daily at 02:00:00 UTC).
+- Cluster: postgres-ha.
+- Method: plugin.
+- Plugin: barman-cloud.cloudnative-pg.io.
+- Target: prefer-standby.
+- backupOwnerReference: self.
+
+At final evidence capture, lastCheckTime was present but no scheduled Backup had completed. First execution was due by 2026-12-24T02:00:00Z. Treat the first scheduled run as pending until a generated Backup resource reaches completed.
+
+### 8.4 Isolated restore completed
+
+Created a separate one-instance Cluster postgres-db/postgres-restore-test using backup ID 20261223T044243, ObjectStore garage-store, and external Barman serverName postgres-ha.
+
+The restore Cluster included the Barman plugin in spec.plugins with enabled=true and isWALArchiver=false. This was necessary because omitting the plugin declaration caused CNPG to report PodSpec volume drift (the plugins volume was removed). The corrected restore Cluster reached healthy state with one Ready instance, postgres-restore-test-1.
+
+### 8.5 Data comparison passed
+
+Both source postgres-ha-2 and restored postgres-restore-test-1 reported PostgreSQL 19.0 and pg_is_in_recovery()=false. Both listed databases app, postgres, template1 and application tables public.ha_lab_test and public.ha_failover_test.
+
+The exact row values and timestamps matched:
+
+- ha_lab_test: id 1, message CNPG replication test, created_at 2026-12-21 20:48:52.186907+00.
+- ha_failover_test: id 1, test_name worker1-down-test, created_at 2026-12-22 01:30:12.582563+00.
+
+Final status capture showed source cluster healthy 3/3, restore cluster healthy 1/1, manual Backup completed, ObjectStore present, and all four PostgreSQL Pods 2/2 Running with zero restarts.
+
+### 8.6 Updated implementation checklist
+
+- [x] Garage S3 endpoint and authenticated Kubernetes Pod object operations verified.
+- [x] cert-manager and Barman Cloud plugin installed and healthy.
+- [x] ObjectStore garage-store created and source plugin configured for WAL archiving.
+- [x] At least one WAL archive uploaded and independently listed in Garage.
+- [x] Manual physical backup completed.
+- [x] Backup metadata and data archive independently listed in Garage.
+- [x] Daily ScheduledBackup resource configured.
+- [x] Separate one-instance restore Cluster healthy.
+- [x] Application table rows and timestamps matched source.
+- [ ] First scheduled backup execution completed and verified.
+- [ ] PITR to a selected timestamp tested.
+- [ ] RPO/RTO measured.
+- [ ] Independent off-Mac backup copy/failure domain evaluated.
+
+### 8.7 Scope and limitations
+
+Garage remains a single node with replication factor 1 on the same physical Mac as the VMs. Its endpoint uses HTTP on the private VMware network. The source PostgreSQL cluster uses asynchronous replication. Sustained WAL continuity, scheduled backup execution, PITR, measured RPO/RTO, and independent-site recovery remain unverified. See the runbook for the explicit separation between lab facts and production guidance.
