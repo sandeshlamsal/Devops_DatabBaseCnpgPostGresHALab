@@ -5,7 +5,7 @@
 | Test | Scenario | Verified status |
 |---|---|---|
 | HA-01 | Worker1 outage while hosting a replica; primary stayed active; worker and replica recovered | PASS |
-| HA-02 | Worker2 outage while hosting the primary | NOT RUN |
+| HA-02 | Outage of the worker hosting the primary at test time | NOT RUN |
 | HA-03 | Controlled primary switchover from worker2 to worker3; timeline advanced 2 to 3; replicas rejoined and caught up | PASS |
 | HA-04 | New PostgreSQL client connection through `postgres-ha-rw`, primary identity check, temporary-table insert/read/rollback | PASS |
 
