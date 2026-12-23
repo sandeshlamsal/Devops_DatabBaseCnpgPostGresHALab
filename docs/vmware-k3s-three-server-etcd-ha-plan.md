@@ -26,7 +26,7 @@
 | Logical CPU | 12 |
 | VMware Fusion running VMs | 4 |
 | Host memory pressure | macOS reported 84% system-wide free-memory percentage at inventory time |
-| Host storage | Previously measured approximately 613 GB available; recheck before implementation |
+| Host storage | 932 GiB filesystem capacity; available space not re-measured in this update |
 
 The macOS memory-pressure output is a point-in-time snapshot, not a capacity guarantee. Measure again while all VMs and PostgreSQL workloads are active.
 
@@ -66,7 +66,7 @@ At inventory time:
 
 Preserve the three workers and their PostgreSQL placement during the control-plane migration. Re-check the primary, replica state, PVCs, and replication immediately before and after each maintenance stage. Do not assume the primary remains `postgres-ha-2`.
 
-Backup CRDs exist (`backups.postgresql.cnpg.io` and `scheduledbackups.postgresql.cnpg.io`), but CRD presence alone does not prove that a base backup exists, WAL is safely archived to independent storage, or a restore has succeeded.
+A manual plugin-based physical backup (`20261223T044243`) completed and its metadata, data archive, and WAL objects were independently listed in Garage. A separate one-instance recovery Cluster (`postgres-restore-test`) became healthy, and the application rows/timestamps matched the source. This is verified backup-and-restore evidence, but Garage remains a single-node service on the same Mac (replication factor 1); it is not an independent backup failure domain. The first scheduled backup, PITR, and measured RPO/RTO remain pending.
 
 ## 3. Target topology
 
@@ -232,7 +232,7 @@ Confirm the actual CNI and K3s networking configuration before applying firewall
 ## 9. Completion tracker
 
 - [ ] Phase 0 — baseline and preflight
-- [ ] Phase 1 — PostgreSQL backup and restore proof
+- [ ] Phase 1 — PostgreSQL backup/recovery proof (manual backup and isolated restore passed; independent destination, schedule, PITR, and RPO/RTO remain)
 - [ ] Phase 2 — K3s backup and two new server VMs
 - [ ] Phase 3 — SQLite to embedded-etcd conversion
 - [ ] Phase 4 — three-server membership and quorum verified
