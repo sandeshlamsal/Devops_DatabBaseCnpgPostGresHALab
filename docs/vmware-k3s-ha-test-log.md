@@ -61,8 +61,8 @@ Current PostgreSQL footprint:
 - Backup metadata, base data archive, and WAL objects were independently listed in Garage.
 - Separate Cluster `postgres-restore-test` restored successfully and reached healthy 1/1.
 - PostgreSQL version, database list, application table names, and exact rows/timestamps in `ha_lab_test` and `ha_failover_test` matched the source.
-- Daily ScheduledBackup `postgres-ha-daily` is configured for 02:00 UTC; first scheduled execution is pending.
-- PITR and measured RPO/RTO are not yet verified. Garage remains on the same Mac and is not independent DR.
+- One-time ScheduledBackup execution completed successfully; the temporary schedule was deleted afterward, so no recurring ScheduledBackup is currently installed.
+- PITR passed at `2026-12-23T12:11:45Z` using before/after marker validation. Measured RPO/RTO and independent off-Mac DR remain unverified; Garage remains on the same Mac.
 
 ## HA-01 — Worker 1 outage and recovery
 
@@ -259,3 +259,15 @@ This proves a **new** client connection after the switchover was routed through 
 A production design should place Kubernetes workers and storage across independent failure domains, use storage with documented durability and recovery characteristics, define replication policy from explicit RPO/RTO requirements, and store verified backups outside the primary cluster's failure domain. Where site recovery is required, maintain a separate region or independent recovery environment and regularly test restoration.
 
 The VMware lab is a learning environment. Its results are useful for understanding CNPG behavior but are not evidence of production-grade infrastructure HA or disaster recovery.
+
+
+### PITR-01 — Point-in-time recovery — PASS (23 December 2026 UTC)
+
+- Target: `2026-12-23T12:11:45Z`.
+- Before-target marker `pitr-marker-20261223-1212utc` was present at `12:11:44.324934+00`.
+- After-target marker `pitr-after-target-20261223` was committed at `12:13:19.591136+00` and was absent from the restored database.
+- WAL `00000003000000000000001B` was archived; Garage object size was 16,638 bytes.
+- New isolated Cluster `postgres-pitr-test` reached healthy 1/1; `pg_is_in_recovery()=f`.
+- Final inventory: source `postgres-ha` 3/3 healthy; `postgres-restore-test` 1/1 healthy; `postgres-pitr-test` 1/1 healthy. All five 5 GiB PVCs were Bound.
+
+The detailed procedure, actual output, interpretation, and safety/cleanup notes are in the backup/restore runbook. No cluster was deleted. Independent off-Mac DR remains NOT RUN.
