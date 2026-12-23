@@ -275,3 +275,61 @@ The VMware lab is a learning environment. Its results are useful for understandi
 - Final inventory: source `postgres-ha` 3/3 healthy; `postgres-restore-test` 1/1 healthy; `postgres-pitr-test` 1/1 healthy. All five 5 GiB PVCs were Bound.
 
 The detailed procedure, actual output, interpretation, and safety/cleanup notes are in the backup/restore runbook. No cluster was deleted. Independent off-Mac DR remains NOT RUN.
+
+
+### WAL-01 — Short-window WAL archiving check (23 December 2026 UTC)
+
+**Result: PARTIAL / NOT ACCEPTED — forced WAL switch did not produce a confirmed archive during the observation.**
+
+This short check was used to close the immediate validation session; it is not a substitute for the originally planned 30-minute continuity observation.
+
+#### Baseline and second sample
+
+The same primary, `postgres-ha-3`, was current at both samples. Cluster health remained 3/3.
+
+| Metric | Baseline | Second sample |
+|---|---:|---:|
+| Capture time (UTC) | 12:24:31.425320 | 12:26:50.997521 |
+| `archived_count` | 9 | 9 |
+| `last_archived_wal` | `00000003000000000000001C` | `00000003000000000000001C` |
+| `last_archived_time` | 12:18:20.725751 | 12:18:20.725751 |
+| `failed_count` | 1 | 1 |
+| `last_failed_wal` | `00000003.history` | `00000003.history` |
+
+#### Forced WAL switch and final sample
+
+Command executed on the current primary:
+
+```sql
+SELECT pg_switch_wal();
+```
+
+Actual result:
+
+```text
+ pg_switch_wal
+---------------
+ 0/1D000000
+(1 row)
+```
+
+The final archiver sample at 12:30:04.700083 UTC still reported:
+
+```text
+ archived_count |    last_archived_wal     |      last_archived_time       | failed_count | last_failed_wal
+----------------+--------------------------+-------------------------------+--------------+------------------
+              9 | 00000003000000000000001C | 2026-12-23 12:18:20.725751+00 |            1 | 00000003.history
+(1 row)
+```
+
+#### Interpretation
+
+- The PostgreSQL WAL segment switch command succeeded and returned LSN `0/1D000000`.
+- The archiver statistics did not advance in the subsequent sample. No successful archive of the newly switched segment was confirmed by `pg_stat_archiver`.
+- The failure counter did not increase; the previously recorded failure remains `00000003.history` at 05:35:53.772193 UTC.
+- The source cluster remained healthy 3/3 and the primary remained `postgres-ha-3`.
+- This evidence does not establish that the switched WAL reached Garage. Do not infer successful upload from the WAL switch result alone.
+
+#### Conclusion and follow-up
+
+The short-window check is **not accepted as a WAL archival progress pass**. The result is inconclusive about the cause; archive/plugin logs and Garage object listing for the newly switched segment would be needed to diagnose it. Sustained WAL continuity, recovery-window coverage, RPO, and RTO remain unproven. Keep WAL-01 **PARTIAL / NOT ACCEPTED** and RPO/RTO-01 **NOT RUN**. No cleanup or cluster changes were performed as part of this check.
