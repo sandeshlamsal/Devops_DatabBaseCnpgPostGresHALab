@@ -40,7 +40,7 @@ The repository README is the navigation and high-level status page. This documen
 
 ### 2.2 CloudNativePG and PostgreSQL
 
-- CNPG operator 1.31.0 is installed; operator high availability has not been implemented.
+- CNPG operator 1.31.0 is installed with two replicas, leader election, and required hostname anti-affinity. OP-HA-01 controlled leader-Pod deletion and recovery passed; this does not provide Kubernetes control-plane HA.
 - Source Cluster: `postgres-db/postgres-ha`, PostgreSQL 19.0, three instances.
 - The source cluster was verified healthy at 3/3 Ready.
 - Replication is asynchronous; zero RPO is not established.
@@ -77,7 +77,7 @@ The repository README is the navigation and high-level status page. This documen
 | PITR-01 | Point-in-time restore to a selected timestamp/LSN boundary | **PASS** | Isolated `postgres-pitr-test` restored to `2026-12-23T12:11:45Z`; before-target marker present, after-target marker absent, recovery completed. This proves the tested point only. |
 | RPO/RTO-01 | Measure data-loss window and recovery duration | **NOT RUN** | No defensible measured RPO/RTO currently exists. |
 | DR-01 | Restore from an independent off-Mac failure domain | **NOT RUN** | Garage is on the same Mac and has replication factor 1. |
-| OP-HA-01 | CNPG operator interruption / leader-election recovery with multiple replicas | **NOT RUN** | Operator HA not implemented. |
+| OP-HA-01 | Two CNPG operator replicas, hard hostname anti-affinity, controlled leader-Pod deletion and leader-election recovery | **PASS** | Lease holder changed to the surviving operator; transitions increased to 2; replacement Pod restored 2/2 Ready on separate nodes; all three PostgreSQL clusters remained healthy. See the [VMware HA test log](../vmware-k3s-ha-test-log.md#op-ha-01--cnpg-operator-high-availability-and-leader-failover). |
 | K8S-HA-01 | Three K3s server nodes with embedded-etcd quorum; tolerate one server loss | **PLANNED** | Current server uses SQLite; see the separate etcd plan. |
 | ST-HA-01 | Storage recovery after worker or storage-device failure | **NOT RUN** | Current `local-path` volumes are node-local; no independent storage HA is implemented. |
 
@@ -162,10 +162,9 @@ Required remaining checks:
 ### Phase 4 — Operator and control-plane availability
 
 1. Complete Phase 0 capacity gates before creating additional VMs.
-2. Implement operator replicas and leader election only after validating the exact chart/operator configuration and scheduling/spread behavior.
-3. Verify operator leadership and reconciliation during a controlled operator Pod interruption.
-4. Separately migrate K3s from its current single SQLite server to the planned three-server embedded-etcd topology using the dedicated migration plan.
-5. Verify three etcd voters, quorum of two, API availability after one server loss, and clean member recovery.
+2. CNPG operator HA is implemented and OP-HA-01 passed: two replicas, leader election, hard hostname anti-affinity, controlled leader deletion, Lease handover, replacement Pod, and healthy database clusters were observed. See the [VMware HA test log](../vmware-k3s-ha-test-log.md#op-ha-01--cnpg-operator-high-availability-and-leader-failover).
+3. Separately migrate K3s from its current single SQLite server to the planned three-server embedded-etcd topology using the dedicated migration plan; this remains planned and is not implemented.
+4. Verify three etcd voters, quorum of two, API availability after one server loss, and clean member recovery.
 
 Operator redundancy and Kubernetes API/etcd availability are different failure domains and must be tested independently.
 
@@ -223,7 +222,7 @@ Record the following for every execution:
 1. Continue documentation consistency checks against the verified lab evidence; the README, test plan, Phase 0 checkpoint, VMware test log, and backup/restore runbook have been reconciled for the current backup/PITR results.
 2. Measure WAL continuity over a defined interval and record gaps/errors; existing selected-object checks and the single PITR pass do not prove sustained continuity.
 3. Establish defensible recovery measurements (backup duration, restore duration, and observed data-loss boundary) before assigning RPO/RTO values.
-4. Review CNPG operator HA, then assess three-server K3s embedded-etcd HA against current host capacity before adding VMs.
+4. CNPG operator HA and controlled leader failover are now validated (OP-HA-01 PASS); next, reassess host capacity and the three-server K3s embedded-etcd design before creating or migrating any VMs.
 5. Evaluate storage HA and independent off-Mac DR as separate failure-domain workstreams.
 6. HA-02 remains a separately gated disruptive test. Do not execute it unless the user explicitly approves the specific primary-worker outage after fresh prechecks.
 
