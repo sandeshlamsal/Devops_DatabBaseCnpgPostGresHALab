@@ -41,7 +41,7 @@ We will practice:
 | GitHub | Source of truth for manifests and documentation |
 | Kubernetes StorageClass | Persistent storage for PostgreSQL instances |
 | Prometheus + Grafana (later phase) | Metrics and dashboards |
-| MinIO or S3-compatible object storage (later phase) | Backup and WAL archive destination |
+| Garage v2.6.0 (current local S3 lab) / independent S3 (production design) | Backup and WAL archive destination |
 
 Useful official references:
 
@@ -293,7 +293,7 @@ The Mac must be powered on, awake, and connected to Tailscale. We will not expos
 
 ---
 
-**Current next step:** Perform a controlled CNPG switchover, then verify that `postgres-ha-rw` updates to the new primary and test client reconnection through the unchanged Service DNS name.
+**Current next step (backup phase):** Install and verify cert-manager, then install a Barman Cloud CNPG-I Plugin release compatible with CNPG 1.31.0. Create a dedicated Garage key and Kubernetes Secret, test authenticated S3 access from a Pod, and only then configure WAL archiving and a manual base backup. Restore and PITR remain required acceptance tests.
 
 
 ## 10. Current build progress and verified configuration (19 December 2026)
