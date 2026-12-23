@@ -596,3 +596,136 @@ These warnings are recorded as observed command output. They are not, by themsel
 **Interpretation:** UFW is inactive on all three nodes, and the displayed nftables base-chain policies are `accept`. This is positive evidence that there is no default-drop policy at those displayed base chains. It is not a blanket guarantee that every packet is accepted: traffic can still be affected by rules and jumps in the complete chains, Kubernetes network policy, routing, VMware forwarding, or service listeners.
 
 **Updated firewall-review status:** the per-node UFW and base-chain summary is now captured. The host-firewall review is **PARTIALLY VALIDATED**: UFW is inactive and the displayed base policies accept traffic, but the complete effective rule paths for etcd TCP 2379/2380 and VRRP IP protocol 112 have not been exercised. Do not add firewall rules based only on these summaries, and do not flush or edit Kubernetes-managed nftables/iptables-nft chains.
+
+
+## 14. Packet capture with tcpdump — tool availability and VRRP investigation
+
+### 14.1 What tcpdump does
+
+`tcpdump` is a command-line packet capture and inspection tool. It listens on a selected network interface and displays packets that match a capture filter. It is useful when a route or firewall summary is not enough to explain what is actually crossing a network.
+
+For this lab, tcpdump helps investigate:
+
+- Whether packets from one VM arrive at another VM's network interface.
+- Whether a TCP connection attempt reaches the destination and whether a reply returns.
+- Whether VRRP advertisements (IPv4 IP protocol number 112) are visible between proposed Keepalived peers.
+- Whether multicast or unicast traffic is visible on the VMnet8 guest interfaces.
+- Capturing packets to a file for later inspection, without needing to change K3s or VMware configuration.
+
+A packet capture is observational. It does not create a listener, open a firewall, enable multicast forwarding, or prove that an application is healthy.
+
+### 14.2 Installation / availability — observed 23 December 2026
+
+No installation was required for the checks below. The read-only availability command was run from the Mac:
+
+```bash
+echo "===== MAC ====="
+command -v tcpdump || echo "tcpdump not installed"
+
+for node in 172.16.204.133 172.16.204.134 172.16.204.135; do
+  echo
+  echo "===== $node ====="
+  ssh "sandesh@$node" '
+    command -v tcpdump || echo "tcpdump not installed"
+    ip maddr show dev ens33
+  '
+done
+```
+
+Actual observed executable paths:
+
+| System | tcpdump path | Result |
+|---|---|---|
+| Mac | `/usr/sbin/tcpdump` | Installed |
+| master .133 | `/usr/bin/tcpdump` | Installed |
+| worker1 .134 | `/usr/bin/tcpdump` | Installed |
+| worker2 .135 | `/usr/bin/tcpdump` | Installed |
+
+The same command showed multicast memberships on each guest's `ens33` interface:
+
+| Node | Observed IPv4 multicast membership |
+|---|---|
+| master .133 | `224.0.0.1` |
+| worker1 .134 | `224.0.0.1` |
+| worker2 .135 | `224.0.0.1` |
+
+The output also listed IPv6 multicast memberships and link-layer multicast addresses. The presence of `224.0.0.1` membership shows that the interface has an IPv4 multicast membership; it does **not** prove that VMware VMnet8 forwards VRRP advertisements between guests.
+
+### 14.3 Basic capture syntax
+
+Run packet captures on the VM whose interface you want to observe. Linux guest captures require elevated privileges, hence `sudo`.
+
+```bash
+# List capture interfaces
+sudo tcpdump -D
+
+# Capture on the VMnet8 guest interface; do not resolve names
+sudo tcpdump -ni ens33
+
+# Capture only IPv4 VRRP packets (IP protocol number 112)
+sudo tcpdump -ni ens33 'ip proto 112'
+
+# Capture traffic to/from one peer
+sudo tcpdump -ni ens33 'host 172.16.204.134'
+
+# Capture TCP etcd peer-port traffic
+sudo tcpdump -ni ens33 'tcp port 2380'
+
+# Stop an interactive capture with Ctrl-C
+```
+
+Option meanings:
+
+- `-i ens33`: capture on the specified interface.
+- `-n`: keep addresses and ports numeric; avoid name lookups.
+- `-v` / `-vv`: show more packet details.
+- `-c 20`: stop after 20 matching packets.
+- `-w capture.pcap`: save packets for later analysis instead of printing decoded output.
+- `-r capture.pcap`: read a previously saved capture.
+- `timeout 20`: bound the capture duration to 20 seconds (Linux guest command).
+
+### 14.4 VRRP baseline capture — started, completion not yet recorded
+
+Command issued from the Mac to capture on master:
+
+```bash
+ssh -tt sandesh@172.16.204.133 \\
+  'sudo timeout 20 tcpdump -ni ens33 "ip proto 112"'
+```
+
+Actual startup output supplied:
+
+```text
+tcpdump: verbose output suppressed, use -v[v]... for full protocol decode
+listening on ens33, link-type EN10MB (Ethernet), snapshot length 262144 bytes
+```
+
+This confirms tcpdump started and attached to `ens33`. The user has not yet supplied the command's final packet counters (for example, packets captured / received by filter), so the capture result is **PENDING**. Do not record this as a zero-packet capture or as evidence that VRRP is blocked.
+
+Because Keepalived is not installed/configured and no VRRP advertisements are expected from this lab yet, an empty timed capture would be a baseline observation only. It would not establish whether VMnet8 can forward VRRP. A later controlled test must generate known VRRP-like protocol-112 traffic or use a carefully planned Keepalived test, while capturing simultaneously on the sender and receiver. Do not assign the candidate VIP or enable Keepalived ownership as part of passive discovery.
+
+### 14.5 Save and inspect a short capture
+
+For a short diagnostic capture that can be examined later:
+
+```bash
+# On a Linux guest; capture for at most 20 seconds
+sudo timeout 20 tcpdump -ni ens33 -s 0 -w /tmp/vrrp-baseline.pcap 'ip proto 112'
+
+# Read the saved capture
+sudo tcpdump -nn -r /tmp/vrrp-baseline.pcap
+```
+
+The capture file contains network metadata and potentially packet payloads. Keep it local to the lab, review it before sharing, and remove it when no longer needed. Avoid capturing all traffic for long periods; use a narrow filter and short duration.
+
+### 14.6 Safety and interpretation
+
+- Prefer a specific interface, narrow filter, and bounded capture duration.
+- Use `sudo` only for the capture command that needs packet access.
+- A packet visible on the sender does not prove it reached the receiver; capture at both ends when validating delivery.
+- No packets in a capture can mean no sender was active, the filter was wrong, the interface was wrong, or packets did not reach that observation point. It does not by itself identify the cause.
+- Seeing multicast membership or the `MULTICAST` interface flag does not prove multicast forwarding across VMware's virtual network.
+- Do not edit nftables, VMware networking, DHCP, or K3s settings to make a capture show packets.
+- Packet capture does not replace an application-level check: TCP listeners, TLS validation, HAProxy health, Keepalived state, and actual VIP failover must each be tested separately.
+
+Reference: [tcpdump Linux manual](https://man7.org/linux/man-pages/man8/tcpdump.8.html).
