@@ -3455,7 +3455,7 @@ Not yet verified:
 
 ## 24. Next-stage HA/DR modernization plan — VMware Fusion K3s lab (planned)
 
-**Status: PLANNING ONLY — none of the stages below should be interpreted as implemented or verified.** This roadmap applies to the current VMware Fusion lab (K3s server at `172.16.204.133`, workers at `172.16.204.134`, `172.16.204.135`, and `172.16.204.136`). It is separate from the historical Multipass build and its recorded test results. Preserve the existing VMware cluster and PostgreSQL data while assessing and expanding it.
+**Status: REMAINING HA/DR MODERNIZATION ROADMAP.** CNPG operator HA, three-server K3s control-plane HA, storage HA, and independent off-Mac DR are not implemented. A manual PostgreSQL base backup and separate-cluster restore are now verified; scheduled execution, PITR, measured RPO/RTO, and an independent backup failure domain remain pending. This roadmap applies to the current VMware Fusion lab (K3s server at `172.16.204.133`, workers at `172.16.204.134`, `172.16.204.135`, and `172.16.204.136`). It is separate from the historical Multipass build and its recorded test results. Preserve the existing VMware cluster and PostgreSQL data while assessing and expanding it.
 
 ### Objective
 
