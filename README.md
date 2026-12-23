@@ -1,4 +1,4 @@
-> **Current status (23 December 2026):** The four-node VMware Fusion K3s foundation is running on one Intel MacBook Pro. CNPG operator 1.31.0 manages the healthy three-instance PostgreSQL 19.0 cluster postgres-ha (3/3 Ready; asynchronous streaming replication). Previously recorded HA exercises include worker1 node-loss recovery, standby Pod recreation, controlled primary Pod deletion/failover retry, switchover core checks, and read/write Service endpoint/TLS connectivity; application write-through-Service authorization remains incomplete. **Backup/recovery milestone:** Garage v2.6.0 runs as a single-node Docker service on the Mac. Barman Cloud CNPG-I plugin 0.16.0 and cert-manager 1.22.0 are installed. ObjectStore garage-store and the source plugin WAL-archiver configuration are in place. A manual physical backup completed (backup ID 20261223T044243); backup metadata, data archive, and WAL objects were independently listed in Garage. A separate one-instance Cluster postgres-restore-test restored successfully and became a primary. The source and restored databases, tables, and the rows/timestamps in ha_lab_test and ha_failover_test were compared and matched. Daily ScheduledBackup postgres-ha-daily is configured for 02:00 UTC, but its first scheduled execution is still pending. **Not yet verified:** PITR, measured RPO/RTO, continuous WAL archival over a sustained interval, and independent off-Mac disaster recovery. Garage has replication factor 1 and shares the Mac failure domain with the VMs. Detailed repeatable commands and observed output are in [the Garage + Barman Cloud backup/restore runbook](docs/postgres-garage-barman-cloud-backup-restore-runbook.md).
+> **Current status (23 December 2026 UTC):** The active VMware Fusion lab has four Ubuntu VMs on one Intel MacBook Pro: one SQLite-backed K3s server and three workers. Each VM is configured with 2 vCPU, approximately 5.2 GiB RAM, and a 30 GB virtual disk (28 GiB guest root filesystem); aggregate allocation is 8 vCPU, approximately 20.8 GiB RAM, and 120 GB nominal virtual disk. The host has 12 logical CPUs and 32 GiB RAM. CNPG operator 1.31.0 manages the healthy three-instance PostgreSQL 19.0 cluster `postgres-ha` (3/3 Ready; asynchronous streaming replication). Previously recorded HA exercises include worker1 node-loss recovery, standby Pod recreation, controlled primary Pod deletion/failover retry, switchover core checks, and read/write Service endpoint/TLS connectivity; application write-through-Service authorization remains incomplete. **Backup/recovery milestone:** Garage v2.6.0 runs as a single-node Docker service on the Mac. Barman Cloud CNPG-I plugin 0.16.0 and cert-manager 1.22.0 are installed. ObjectStore `garage-store` and source WAL archiving are configured. A manual physical backup completed (backup ID `20261223T044243`); backup metadata, data archive, and WAL objects were independently listed in Garage. A separate one-instance Cluster `postgres-restore-test` restored successfully and became a primary. Source and restored databases, tables, and exact rows/timestamps in `ha_lab_test` and `ha_failover_test` matched. Daily ScheduledBackup `postgres-ha-daily` is configured for 02:00 UTC; its first scheduled execution is still pending. **Not yet verified:** PITR, measured RPO/RTO, continuous WAL archival over a sustained interval, and independent off-Mac disaster recovery. Garage has replication factor 1 and shares the Mac failure domain with the VMs. See the [VMware sizing and HA test log](docs/vmware-k3s-ha-test-log.md) and [Garage + Barman Cloud backup/restore runbook](docs/postgres-garage-barman-cloud-backup-restore-runbook.md).
 
 ## Lab platform evolution: Multipass to VMware Fusion
 
@@ -7,6 +7,49 @@ This project **started on Multipass** to quickly create the initial Ubuntu VMs a
 **Current platform:** VMware Fusion on the Intel MacBook Pro. The active lab uses four Ubuntu VMs: one K3s server/control-plane VM and three worker VMs. The current VMware VM inventory, addresses, sizing, and verified HA test results are recorded in [`docs/vmware-k3s-ha-test-log.md`](docs/vmware-k3s-ha-test-log.md). The standalone etcd quorum exercise is also designed for the current VMware environment in [`docs/etcd-quorum-logical-lab.md`](docs/etcd-quorum-logical-lab.md).
 
 **Historical record:** Multipass commands, VM addresses, resource allocations, and test outputs elsewhere in this README document the original build. They are retained as project history and must not be mistaken for the current VMware Fusion configuration. The move to VMware Fusion improves VM-level control, but all VMs still run on one physical Mac; this remains a learning lab, not production-grade physical HA.
+
+## Current VMware Fusion sizing snapshot (verified 22 December 2026)
+
+This is the active lab allocation, not the historical Multipass plan below.
+
+### Mac host
+
+| Resource | Observed value |
+|---|---:|
+| CPU | 12 logical CPU cores |
+| Installed RAM | 32 GiB |
+| Filesystem capacity | 932 GiB |
+| Available disk | Not re-measured in this snapshot; check before adding VMs or expanding disks |
+
+### Four active VMware VMs
+
+| VM / node | Role | vCPU | Guest RAM | Virtual disk | Guest root filesystem |
+|---|---|---:|---:|---:|---:|
+| `master` (.133) | K3s server/control plane | 2 | ~5.2 GiB | 30 GB | 28 GiB |
+| `k3s-worker1` (.134) | K3s worker / CNPG | 2 | ~5.2 GiB | 30 GB | 28 GiB |
+| `k3s-worker2` (.135) | K3s worker / CNPG | 2 | ~5.2 GiB | 30 GB | 28 GiB |
+| `k3s-worker3` (.136) | K3s worker / CNPG | 2 | ~5.2 GiB | 30 GB | 28 GiB |
+| **Total** | **1 server + 3 workers** | **8** | **~20.8 GiB** | **120 GB** | **112 GiB** |
+
+The current VM allocation represents about 67% of the host's 12 logical CPUs and 65% of its 32 GiB RAM. The remaining nominal 11.2 GiB of host RAM is needed by macOS, VMware, Docker/Garage, and other host processes; it is not a guaranteed free-memory figure. vCPU allocation is not dedicated physical CPU capacity. Recheck host memory pressure, CPU contention, and available disk before increasing the VM count.
+
+### PostgreSQL and backup workload sizing
+
+| Item | Current lab configuration |
+|---|---|
+| PostgreSQL source cluster | 3 instances; 5 GiB PVC each (15 GiB total requested) |
+| Isolated restore cluster | 1 instance; 5 GiB PVC (5 GiB additional requested while retained) |
+| PostgreSQL instance requests | 100m CPU and 256 MiB memory per instance |
+| PostgreSQL instance limits | 1 CPU and 1 GiB memory per instance |
+| Aggregate source-cluster requests | 300m CPU and 768 MiB memory |
+| StorageClass | `local-path`, RWO; node-local, not storage HA |
+| Garage | One Docker container on the Mac; replication factor 1; reported capacity 931.5 GiB (capacity report, not a separate reserved disk allocation) |
+
+The four database PVCs request 20 GiB in total while the source and restore clusters coexist. Actual storage consumption is lower or higher depending on database growth and filesystem allocation. Garage shares the same physical Mac failure domain and must not be counted as independent DR capacity.
+
+### Sizing assessment and next capacity gate
+
+The current four-VM footprint is a reasonable small learning-lab allocation on this 32 GiB host, but it leaves limited headroom for adding more guest operating systems and running database/backup workloads concurrently. The proposed six-VM K3s topology in the separate plan allocates 12 vCPU and approximately 19–19.5 GiB RAM. That RAM target is plausible on paper, but 12 allocated vCPU equals the host's 12 logical CPUs; CPU contention must be measured under load. Do not create the two additional server VMs or resize existing guests until a fresh host pressure, CPU, and free-disk baseline is captured.
 
 ## 1. Goals
 
