@@ -24,6 +24,7 @@ Use these documents for current VMware implementation facts and future test exec
 | Garage, Barman Cloud backup and isolated restore | [Backup/restore runbook](docs/postgres-garage-barman-cloud-backup-restore-runbook.md) |
 | Host, VMware, Docker, and guest resource measurements | [Resource sizing snapshot](docs/mac-vmware-docker-resource-sizing.md) |
 | Three-server K3s embedded-etcd design (planned) | [K3s three-server etcd HA plan](docs/vmware-k3s-three-server-etcd-ha-plan.md) |
+| VMware VMnet, NAT/DHCP, host interfaces, candidate API VIP, and VRRP primer | [VMware networking primer](docs/vmware-networking-primer.md) |
 | Isolated etcd quorum exercise (planned) | [Logical etcd quorum lab](docs/etcd-quorum-logical-lab.md) |
 | Garage/Barman implementation history | [Backup implementation log](docs/postgres-garage-barman-cloud-implementation-log.md) |
 
