@@ -576,8 +576,8 @@ The checks prove file identification and fingerprinting only. They do not prove 
 | K3S-SNAP-02 | One local snapshot per server listed; BoltDB identification and SHA-256 | PASS — file-level only |
 | K3S-SNAP-03 | Snapshot copied to Mac and checksum compared | PENDING |
 | K3S-RESTORE-01 | Isolated embedded-etcd snapshot restore | NOT RUN |
-| K3S-QUORUM-01 | One-voter outage with remaining quorum | NOT RUN |
-| K3S-QUORUM-02 | Two-voter loss / no-quorum boundary | NOT RUN |
+| K3S-QUORUM-01 | Graceful one-voter outage; two-member quorum, API and CNPG availability; server3 recovery | PASS |
+| K3S-QUORUM-02 | Two-voter loss / no-quorum boundary | NOT RUN — intentionally not tested on the live cluster |
 | K3S-LB-02 | HAProxy VM outage and redundant endpoint failover | NOT RUN |
 
 ### Outstanding safety gates
@@ -585,6 +585,200 @@ The checks prove file identification and fingerprinting only. They do not prove 
 1. Complete and verify the snapshot copies to the Mac preservation folder.
 2. Review the exact K3s v1.37.4 restore procedure and run it only in an isolated recovery environment.
 3. Do not restore over the live cluster or delete any existing etcd/SQLite backup.
-4. Do not perform server stop/failure tests until restore readiness is established and the user explicitly approves the test.
+4. Any additional server stop/failure injection requires an explicit test plan and user approval; do not test two-voter loss on the live cluster.
 5. Record that all VMs, Garage, and Mac preservation storage share one physical host failure domain.
+
+
+
+---
+
+## K3S-QUORUM-01 — One-server outage and automatic recovery (24 December 2026 UTC)
+
+**Result: PASS — one of three embedded-etcd voters was powered off; the two surviving voters retained quorum and continued committing proposals. Kubernetes API access and the three-instance CNPG PostgreSQL cluster remained available. The powered-off server was then started and automatically rejoined; all three etcd endpoints passed health checks.**
+
+### Objective and topology
+
+Validate the failure tolerance of the three-member K3s embedded-etcd control plane by taking one server offline while preserving the other two voters, Kubernetes API availability, and PostgreSQL workload health. Then restore the failed server without rebuilding the cluster or resetting its etcd state.
+
+| Node | Address | Role |
+|---|---|---|
+| master | 172.16.204.133 | K3s server / etcd voter |
+| k3s-server2 | 172.16.204.137 | K3s server / etcd voter |
+| k3s-server3 | 172.16.204.138 | K3s server / etcd voter |
+| k3s-worker1 | 172.16.204.134 | K3s worker |
+| k3s-worker2 | 172.16.204.135 | K3s worker |
+| k3s-worker3 | 172.16.204.136 | K3s worker |
+| k3s-api-lb | 172.16.204.140 | HAProxy TCP load balancer |
+
+All VMs run on one Intel Mac under VMware Fusion. This is VM-level failure testing within one physical-host failure domain.
+
+### Preconditions
+
+- Three etcd members had already joined as voting members; the baseline membership showed all three with `IS LEARNER=false`.
+- Before the outage, all three etcd endpoints had passed health checks and committed proposals.
+- All six Kubernetes nodes were Ready.
+- CNPG `postgres-db/postgres-ha` was Healthy with 3/3 instances; primary was `postgres-ha-2`.
+- The etcdctl 3.7.4 binary and TLS client credentials were available on master. TLS verification was enabled; no insecure TLS flags were used.
+
+### Failure injection — graceful server3 power-off
+
+Server3 was gracefully powered off from the Mac using VMware Fusion's `vmrun`:
+
+```bash
+"/Applications/VMware Fusion.app/Contents/Public/vmrun" \
+  -T fusion stop \
+  "$HOME/Virtual Machines.localized/Server3.vmwarevm/Server3.vmx" \
+  soft
+```
+
+The VMware running-VM inventory no longer listed Server3. Kubernetes subsequently reported `k3s-server3` as `NotReady`; the other five nodes remained Ready.
+
+### Direct etcd quorum evidence while server3 was offline
+
+The membership query through the surviving cluster returned all three configured voting members (none was a learner). The offline server remained in membership; its `started` membership-table field is not by itself proof that its endpoint was reachable during the outage.
+
+Observed member IDs:
+
+| Member | ID | Learner |
+|---|---|---:|
+| master (.133) | `6776bd806704ee4` | false |
+| k3s-server2 (.137) | `8c6d4a03db18f25a` | false |
+| k3s-server3 (.138) | `4afcb81df6b8a9e1` | false |
+
+The live health command intentionally targeted only the two surviving endpoints:
+
+```bash
+sudo -n /tmp/etcdctl-3.7.4/etcdctl \
+  --endpoints=https://127.0.0.1:2379,https://172.16.204.137:2379 \
+  --cacert=/var/lib/rancher/k3s/server/tls/etcd/server-ca.crt \
+  --cert=/var/lib/rancher/k3s/server/tls/etcd/client.crt \
+  --key=/var/lib/rancher/k3s/server/tls/etcd/client.key \
+  endpoint health
+```
+
+Actual output:
+
+```text
+https://127.0.0.1:2379 is healthy: successfully committed proposal: took = 16.363872ms
+https://172.16.204.137:2379 is healthy: successfully committed proposal: took = 20.485ms
+```
+
+Both surviving members successfully committed proposals. With three voting members, quorum is two; therefore the cluster retained quorum with server3 offline.
+
+### Kubernetes API and PostgreSQL availability during outage
+
+Direct API readiness checks against the two surviving servers both returned `ok`:
+
+```text
+===== MASTER API READY =====
+ok
+===== SERVER2 API READY =====
+ok
+```
+
+Kubernetes node state during the outage:
+
+| Node | State during outage |
+|---|---|
+| master (.133) | Ready |
+| k3s-server2 (.137) | Ready |
+| k3s-server3 (.138) | NotReady |
+| k3s-worker1 (.134) | Ready |
+| k3s-worker2 (.135) | Ready |
+| k3s-worker3 (.136) | Ready |
+
+CNPG state during the outage:
+
+```text
+NAME          AGE     INSTANCES   READY   STATUS                     PRIMARY
+postgres-ha   2d18h   3           3       Cluster in healthy state   postgres-ha-2
+```
+
+All three PostgreSQL Pods remained Running and Ready with zero restarts:
+
+| Pod | Ready | Status | Restarts | Node |
+|---|---:|---|---:|---|
+| postgres-ha-1 | 2/2 | Running | 0 | k3s-worker1 |
+| postgres-ha-2 | 2/2 | Running | 0 | k3s-worker2 |
+| postgres-ha-3 | 2/2 | Running | 0 | k3s-worker3 |
+
+This test did not cause a PostgreSQL primary failover; the primary remained `postgres-ha-2`.
+
+### Recovery — server3 powered back on
+
+Server3 was powered on from the Mac:
+
+```bash
+"/Applications/VMware Fusion.app/Contents/Public/vmrun" \
+  -T fusion start \
+  "$HOME/Virtual Machines.localized/Server3.vmwarevm/Server3.vmx"
+```
+
+An immediate Kubernetes sample still showed server3 as NotReady while the guest and K3s were starting. No K3s service restart, etcd reset, member removal, rejoin command, or cluster rebuild was performed.
+
+SSH to server3 was not available from the Mac during diagnosis (`Permission denied (publickey,password)`), so no remote guest journal output was collected. Recovery was verified from master through Kubernetes and direct etcd health checks.
+
+Subsequent VMware inventory showed seven running VMs, including Server3. Kubernetes returned to six of six nodes Ready:
+
+| Node | Address | Final state |
+|---|---|---|
+| master | .133 | Ready |
+| k3s-server2 | .137 | Ready |
+| k3s-server3 | .138 | Ready |
+| k3s-worker1 | .134 | Ready |
+| k3s-worker2 | .135 | Ready |
+| k3s-worker3 | .136 | Ready |
+
+CNPG remained Healthy 3/3 with primary `postgres-ha-2`.
+
+Final direct etcd endpoint health command targeted all three server endpoints:
+
+```bash
+sudo -n /tmp/etcdctl-3.7.4/etcdctl \
+  --endpoints=https://172.16.204.133:2379,https://172.16.204.137:2379,https://172.16.204.138:2379 \
+  --cacert=/var/lib/rancher/k3s/server/tls/etcd/server-ca.crt \
+  --cert=/var/lib/rancher/k3s/server/tls/etcd/client.crt \
+  --key=/var/lib/rancher/k3s/server/tls/etcd/client.key \
+  endpoint health
+```
+
+Actual final output:
+
+```text
+https://172.16.204.133:2379 is healthy: successfully committed proposal: took = 16.276788ms
+https://172.16.204.138:2379 is healthy: successfully committed proposal: took = 16.949512ms
+https://172.16.204.137:2379 is healthy: successfully committed proposal: took = 17.149963ms
+```
+
+All three endpoints successfully committed proposals after recovery.
+
+### Test result
+
+| Acceptance check | Result |
+|---|---|
+| Three voting etcd members present before failure | PASS |
+| One server powered off gracefully | PASS |
+| Two surviving etcd voters retained quorum | PASS |
+| Both surviving endpoints committed proposals | PASS |
+| Master and server2 API `/readyz` returned `ok` | PASS |
+| Five remaining Kubernetes nodes stayed Ready | PASS |
+| CNPG remained Healthy 3/3; PostgreSQL Pods stayed Running | PASS |
+| Server3 powered back on without reset or rebuild | PASS |
+| All six Kubernetes nodes returned to Ready | PASS |
+| All three etcd endpoints healthy after recovery | PASS |
+
+**Overall: PASS.**
+
+### Interpretation and boundaries
+
+This validates one-server failure tolerance and automatic recovery of the three-member embedded-etcd cluster in this VMware lab. It demonstrates that two of three voting members can maintain quorum and commit proposals while one member is unavailable.
+
+It does **not** demonstrate:
+- Tolerance of two simultaneous etcd-server failures; a three-voter cluster requires two members for quorum.
+- Physical-host, Mac, VMware datastore, or shared-network failure tolerance; all VMs share one physical host.
+- HAProxy redundancy or failover; HAProxy remains one VM.
+- Independent storage HA, off-host backup, or disaster recovery.
+- A snapshot restore; the SQLite pre-migration archive and etcd snapshots have not been restore-tested in this exercise.
+
+No cleanup was required. Server3 is back in service, all six Kubernetes nodes are Ready, all three etcd endpoints are healthy, and CNPG remains Healthy 3/3.
 
