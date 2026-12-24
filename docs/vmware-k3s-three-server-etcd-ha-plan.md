@@ -1,7 +1,7 @@
 # VMware Fusion K3s Three-Server Embedded-etcd HA Plan
 
-**Status: PLANNED — not yet implemented or tested.**  
-**Last updated:** 2026-12-23 UTC — updated with existing-VM server topology and HAProxy/Keepalived API endpoint design  
+**Status: CORE IMPLEMENTATION COMPLETE — validation and recovery tests remain.**  
+**Last updated:** 2026-12-24 UTC — updated with completed three-member embedded-etcd migration, HAProxy backend validation, and snapshot inspection  
 **Scope:** Evolve the current VMware Fusion K3s lab from one SQLite-backed server to three K3s server nodes using embedded etcd, while preserving the existing three-worker CloudNativePG PostgreSQL deployment.
 
 > This is a lab implementation plan, not a claim that the cluster currently has control-plane HA. The three server VMs will still share one physical Intel MacBook Pro and therefore one physical failure domain.
@@ -307,3 +307,164 @@ Confirm the actual CNI and K3s networking configuration before applying firewall
 - [K3s — Datastore](https://docs.k3s.io/datastore)
 - [CloudNativePG — Backup](https://cloudnative-pg.io/documentation/current/backup/)
 - [CloudNativePG — Recovery](https://cloudnative-pg.io/documentation/current/recovery/)
+
+
+---
+
+## 10. Implementation update — SQLite to three-member embedded etcd (24 December 2026 UTC)
+
+**Implementation status: CORE MIGRATION COMPLETE.** This section supersedes earlier planned/not-yet-implemented status statements above. The three-server embedded-etcd control plane is now implemented and directly verified. Snapshot restore, controlled member-failure testing, and independent host/site recovery remain untested.
+
+### 10.1 As-built topology
+
+| VM / node | IP | Current role | Evidence |
+|---|---|---|---|
+| `master` | `172.16.204.133` | K3s server + etcd voter | Direct etcd member/status/health checks |
+| `k3s-server2` | `172.16.204.137` | K3s server + etcd voter | Direct etcd member/status/health checks |
+| `k3s-server3` | `172.16.204.138` | K3s server + etcd voter | Direct etcd member/status/health checks |
+| `k3s-worker1` | `172.16.204.134` | K3s agent / PostgreSQL eligible worker | Kubernetes node Ready |
+| `k3s-worker2` | `172.16.204.135` | K3s agent / PostgreSQL eligible worker | Kubernetes node Ready |
+| `k3s-worker3` | `172.16.204.136` | K3s agent / PostgreSQL eligible worker | Kubernetes node Ready |
+| `k3s-api-lb` | `172.16.204.140` | Separate HAProxy TCP load balancer | Backend checks and authenticated kubectl request |
+
+This is the actual six-node Kubernetes topology. It differs from the earlier Section 3.1 proposal to convert worker1 and worker2 into K3s servers. The existing three database workers remain agents and retain their database-worker role. The HAProxy VM is an additional VM; it is not a Keepalived/VIP pair and is a single point of failure.
+
+### 10.2 SQLite pre-migration preservation
+
+- SQLite pre-etcd archive on Mac: `~/K3s-Lab-Preservation-20261224/k3s-sqlite-pre-etcd-20261224.tar.gz`.
+- SHA-256: `d0e75ec1b9e7cbae47f1a9be75c8da11c304ab360b47d33183029c4019c33693`.
+- Archive listing and checksum were verified.
+- Original master configuration was preserved as `/etc/rancher/k3s/config.yaml.pre-etcd`.
+- The SQLite archive has **not** been restore-tested. Preserve it; do not treat checksum/archive integrity as proof of a tested rollback.
+
+### 10.3 SQLite-to-etcd conversion and server joins
+
+1. Existing master configuration was updated with `cluster-init: true`; TLS SAN entries include `.137`, `.138`, and `.140`. The systemd service supplies master node IP `.133` and its TLS SAN.
+2. Existing master K3s service was restarted using the documented K3s embedded-etcd conversion path. Existing Kubernetes state was retained; this was not a cluster rebuild or manual resource re-creation.
+3. Embedded etcd data directory appeared at `/var/lib/rancher/k3s/server/db/etcd`.
+4. Server2 and server3 were installed at the same K3s version and joined using the secure server token. Token file permissions were root-owned and mode 0600; secret values are intentionally not recorded.
+5. Both joining servers were observed joining as learners, applying the etcd snapshot, becoming ready, and joining the voting membership.
+6. No PostgreSQL data restore or PVC rebuild was performed as part of this control-plane migration.
+
+### 10.4 Kubernetes and workload validation
+
+- All six Kubernetes nodes reported `Ready`.
+- Kubernetes API `/readyz` on each of the three server IPs returned `ok`.
+- CNPG source Cluster `postgres-db/postgres-ha` remained healthy, 3/3 instances.
+- At the latest recorded check, primary was `postgres-ha-2`; the cluster's primary can change in later operations, so re-query rather than assuming this remains current.
+- Existing three worker agents and PostgreSQL PVCs were preserved.
+- The migration did not validate a worker or server failure; no deliberate K3s server outage was performed.
+
+### 10.5 Direct etcd membership, Raft, and health verification
+
+The etcd client used for direct checks was etcdctl 3.7.4. The binary download checksum was verified. Client TLS used the K3s server CA and client certificate; TLS verification was not bypassed.
+
+| Endpoint | Member ID | etcd version | Leader | Learner | Raft term | Raft index | Applied index |
+|---|---|---|---|---|---:|---:|---:|
+| `172.16.204.133:2379` | `6776bd806704ee4` | 3.7.4 | yes | no | 2 | 6941 | 6941 |
+| `172.16.204.137:2379` | `8c6d4a03db18f25a` | 3.7.4 | no | no | 2 | 6941 | 6941 |
+| `172.16.204.138:2379` | `4afcb81df6b8a9e1` | 3.7.4 | no | no | 2 | 6941 | 6941 |
+
+All three endpoint health checks succeeded and reported successful committed proposals. All members reported the same term and Raft index/applied index in the captured sample. This proves a three-member voting set and healthy sampled replication; it does not prove behavior during a real member outage.
+
+**Quorum interpretation:** three voters require two votes for majority. One member may be unavailable while the remaining two retain quorum. Two unavailable members remove quorum. This is the architecture-derived quorum property; a controlled failure test has not yet been run.
+
+### 10.6 HAProxy API endpoint implementation
+
+HAProxy runs on the separate VM `172.16.204.140`, version `3.2.25-0ubuntu0.26.04.2`. The backend was changed from the master-only backend to:
+
+```haproxy
+backend k3s_api_servers
+    mode tcp
+    balance roundrobin
+    option tcp-check
+    server master 172.16.204.133:6443 check
+    server server2 172.16.204.137:6443 check
+    server server3 172.16.204.138:6443 check
+```
+
+- Previous config preserved at `/etc/haproxy/haproxy.cfg.pre-etcd-ha-20261224`.
+- `haproxy -c -f /etc/haproxy/haproxy.cfg` passed.
+- HAProxy was reloaded and the service returned to `active`.
+- TCP reachability to all three API backends on port 6443 succeeded.
+- Unauthenticated `curl` to `/readyz` through the load balancer returned HTTP 401; this was correctly treated as an authentication response, not an authenticated readiness proof.
+- Authenticated request `kubectl --server=https://172.16.204.140:6443 --request-timeout=10s get nodes -o wide` succeeded and returned all six Kubernetes nodes Ready. Existing kubeconfig was not modified.
+- During reload, old HAProxy worker PID 3767 logged a 111 ms traffic-processing stall / one blocked stream. It then stopped the proxy and exited with code 0; the new worker PID 6292 and master PID 2328 remained, and systemd reported `active`. Record this as a transient reload warning; no persistent outage or configuration defect was demonstrated.
+- **Limitation:** HAProxy is one VM. No Keepalived, VIP failover, or redundant proxy was implemented. Loss of `.140` removes this shared API endpoint even while etcd quorum may remain healthy. The direct server endpoints remain separate access paths.
+
+### 10.7 Automatic etcd snapshot configuration and observed files
+
+Read-only checks were run on all three servers. Each reports K3s `v1.37.4+k3s1`, synchronized UTC clock, and active NTP. No snapshot-related overrides were found in `/etc/rancher/k3s/config.yaml`.
+
+The installed `k3s server --help` output on all three servers confirms these effective defaults:
+
+| Setting | Default / observed state |
+|---|---|
+| Automatic snapshots | Enabled (`--etcd-disable-snapshots` default false) |
+| Schedule | `0 */12 * * *` — every 12 hours at minute 0 |
+| Reconcile interval | 10 minutes |
+| Retention | 5 local snapshots per server |
+| Directory | `${data-dir}/server/db/snapshots` |
+| Clock | UTC; NTP active and synchronized |
+
+Observed snapshot files:
+
+| Server | Snapshot name | Bytes | Created UTC |
+|---|---|---:|---|
+| master | `etcd-snapshot-master-1798113604` | 8,966,176 | 2026-12-24 12:00:04 |
+| server2 | `etcd-snapshot-k3s-server2-1798113600` | 8,921,120 | 2026-12-24 12:00:00 |
+| server3 | `etcd-snapshot-k3s-server3-1798113605` | 8,925,216 | 2026-12-24 12:00:05 |
+
+The timestamps align with the 12:00 UTC scheduled snapshot. `k3s etcd-snapshot ls` successfully listed the file on each node. It emitted `Unknown flag` warnings for server configuration entries while parsing config for the subcommand; the listing still succeeded. Do not interpret those warnings as snapshot corruption. The installed server help was used separately to confirm snapshot defaults.
+
+### 10.8 Snapshot file identification and SHA-256
+
+A first attempt to run `sudo file "$SNAP_DIR"/etcd-snapshot-*` and `sudo sha256sum "$SNAP_DIR"/etcd-snapshot-*` failed because the unprivileged SSH shell expanded the wildcard before `sudo`, while the directory is root-only. This was a command-shell expansion/permission issue, not a file failure.
+
+The corrected root-context `find ... -exec` checks succeeded:
+
+| Server | File identification | SHA-256 |
+|---|---|---|
+| master | BoltDB database | `f3f363d2ae86ff4b9b3c6d7a0aef6acc3ade2349fd7ce5697bbe0182bb1b6ab5` |
+| server2 | BoltDB database | `b184f172e6f397ca974e0a5841bcedd4ace4e1ad11a7f9691e6d68dc7ad0bcb0` |
+| server3 | BoltDB database | `0f97b817f185e5730715df2fd76afd5fccbab5c23f8482550982e94108f63dfb` |
+
+These are independent snapshots, so matching hashes are not expected. `file` identification and SHA-256 calculation prove that the files can be read and fingerprinted; they do **not** prove etcd semantic consistency or successful restore.
+
+### 10.9 Current acceptance tracker
+
+| Test / checkpoint | Result | Evidence / limitation |
+|---|---|---|
+| SQLite pre-migration archive | PASS (integrity only) | SHA-256 and archive listing; restore not tested |
+| SQLite → embedded-etcd conversion | PASS | Existing cluster state retained; etcd data directory created |
+| Server2 join | PASS | Learner → voter; snapshot applied |
+| Server3 join | PASS | Learner → voter; snapshot applied |
+| Six-node Kubernetes readiness | PASS | All six nodes Ready |
+| API readiness on three server IPs | PASS | `/readyz` returned `ok` |
+| Three-member etcd membership | PASS | Three non-learner voters |
+| Raft sampled consistency | PASS | Term 2, index/applied 6941 on all three |
+| etcd endpoint health | PASS | Three endpoints; committed proposals succeeded |
+| HAProxy config validation/reload | PASS with warning | Config check passed; transient 111 ms old-worker stall; service active afterward |
+| Authenticated kubectl via HAProxy | PASS | All six nodes returned through `.140:6443` |
+| Automatic snapshot defaults | PASS | Server help confirms defaults on all three |
+| Local snapshot files on all three servers | PASS | Names, sizes and timestamps listed |
+| Snapshot file type and SHA-256 | PASS (file-level only) | All identified as BoltDB; hashes recorded |
+| Copy snapshots to Mac preservation folder | PENDING | Copy command supplied; successful copy/checksum comparison not yet reported |
+| Snapshot semantic validation / restore | NOT RUN | No restore test |
+| One etcd voter outage / quorum survival | NOT RUN | No server stop or failure injected |
+| Two-voter loss / quorum boundary | NOT RUN | No failure injected; do not perform casually |
+| HAProxy VM failure / redundant endpoint | NOT RUN | Single proxy VM; no VIP/Keepalived |
+| Independent host/site recovery | NOT RUN | All VMs and local preservation storage share the Mac failure domain |
+
+### 10.10 Remaining work and safety gates
+
+1. Complete the Mac copy of the three snapshots and compare local SHA-256 values with the recorded remote values. Keep original VM snapshots untouched.
+2. Use a separate, isolated recovery environment to test snapshot restore. Do not restore over the live etcd data directory or existing cluster.
+3. Capture the exact K3s v1.37.4 restore procedure and prerequisites before the restore exercise.
+4. Only after recoverability is established, plan a controlled one-voter outage test with explicit approval, maintenance window, and pre/post etcd + Kubernetes + CNPG checks.
+5. Decide separately whether to implement redundant API load balancing. Current HAProxy VM `.140` is a single point of failure.
+6. Continue to distinguish this control-plane HA from PostgreSQL HA, node-local storage limitations, and off-host/off-site disaster recovery.
+
+### 10.11 Production guidance — separate from implemented lab facts
+
+The current lab demonstrates a three-voter embedded-etcd control plane across three VMs, but all VMs share one Mac and its storage/network. Production guidance would require independent physical/availability-zone failure domains, redundant load-balancer infrastructure, off-cluster and off-site encrypted backups, restore drills, monitoring/alerting for snapshot age and failures, tested RPO/RTO, and documented recovery access. None of those production properties should be inferred from the current lab results.
