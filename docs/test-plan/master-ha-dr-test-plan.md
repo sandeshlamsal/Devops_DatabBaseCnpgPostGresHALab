@@ -1,11 +1,11 @@
 # Master HA, Resilience, Backup, and Disaster-Recovery Test Plan
 
 **Document role:** Authoritative test plan for the current VMware Fusion lab.  
-**Last reconciled:** 23 December 2026 UTC.  
-**Current platform:** One Intel Mac host, four VMware Fusion VMs, one SQLite-backed K3s server, three workers, CloudNativePG 1.31.0, PostgreSQL 19.0.  
+**Last reconciled:** 24 December 2026 UTC.  
+**Current platform:** One Intel Mac host, seven VMware Fusion VMs (three K3s servers, three workers, one HAProxy VM), three-member embedded-etcd K3s control plane, CloudNativePG 1.31.0, PostgreSQL 19.0.  
 **Status rule:** A test is PASS only when its acceptance evidence has been observed and recorded. Planned, configured, or expected behavior is not a pass.
 
-> This is a learning-lab plan. All four VMs and the Garage object store share one physical Mac failure domain. The current setup is not production-grade physical HA or independent DR.
+> This is a learning-lab plan. All seven VMs and the Garage object store share one physical Mac failure domain. The current setup is not production-grade physical HA or independent DR. The foundation milestone was closed on 24 December 2026; see the [foundation closeout](../lab-foundation-closeout-2026-12-24.md).
 
 ## 1. Source-of-truth documents
 
@@ -30,13 +30,13 @@ The repository README is the navigation and high-level status page. This documen
 |---|---|
 | Physical host | Intel MacBook Pro, 12 logical CPUs, 32 GiB RAM |
 | Hypervisor | VMware Fusion |
-| VMs | Four Ubuntu 26.04.1 LTS VMs |
-| K3s server | `master`, 172.16.204.133; single server, SQLite datastore |
+| VMs | Six Ubuntu 26.04.1 LTS Kubernetes VMs plus one HAProxy VM |
+| K3s servers | `master` .133, `k3s-server2` .137, `k3s-server3` .138; three embedded-etcd voting members |
 | Workers | `k3s-worker1` .134, `k3s-worker2` .135, `k3s-worker3` .136 |
 | Per-VM configured resources | 2 vCPU, approximately 5.2 GiB RAM, 30 GB virtual disk |
 | K3s | v1.37.4+k3s1 |
 | Container runtime | containerd 2.3.8-k3s1 |
-| Physical failure domains | One Mac host; no independent host, rack, AZ, or site |
+| HAProxy | `k3s-api-lb`, 172.16.204.140; single VM |\n| Final Kubernetes state | Six of six nodes Ready at 24 December closeout |\n| Physical failure domains | One Mac host; no independent host, rack, AZ, or site |
 
 ### 2.2 CloudNativePG and PostgreSQL
 
@@ -45,7 +45,7 @@ The repository README is the navigation and high-level status page. This documen
 - The source cluster was verified healthy at 3/3 Ready.
 - Replication is asynchronous; zero RPO is not established.
 - Each instance has a separate 5 GiB node-local `local-path` PVC.
-- The current K3s control plane is a single SQLite-backed server; embedded-etcd HA is planned, not implemented.
+- K3s now uses three embedded-etcd voting members; the one-server outage and recovery test K3S-QUORUM-01 passed. See the VMware test log for direct quorum and endpoint evidence.
 - The latest recorded controlled promotion moved the primary from worker2 to worker3 and advanced the PostgreSQL timeline from 2 to 3. Confirm live roles before any future failure test; do not assume the primary remains on worker3.
 
 ### 2.3 Backup and restore
@@ -78,7 +78,7 @@ The repository README is the navigation and high-level status page. This documen
 | RPO/RTO-01 | Measure data-loss window and recovery duration | **NOT RUN** | No defensible measured RPO/RTO currently exists. |
 | DR-01 | Restore from an independent off-Mac failure domain | **NOT RUN** | Garage is on the same Mac and has replication factor 1. |
 | OP-HA-01 | Two CNPG operator replicas, hard hostname anti-affinity, controlled leader-Pod deletion and leader-election recovery | **PASS** | Lease holder changed to the surviving operator; transitions increased to 2; replacement Pod restored 2/2 Ready on separate nodes; all three PostgreSQL clusters remained healthy. See the [VMware HA test log](../vmware-k3s-ha-test-log.md#op-ha-01--cnpg-operator-high-availability-and-leader-failover). |
-| K8S-HA-01 | Three K3s server nodes with embedded-etcd quorum; tolerate one server loss | **PLANNED** | Current server uses SQLite; see the separate etcd plan. |
+| K3S-QUORUM-01 | Three embedded-etcd voters; one-server outage, two-member quorum, API/CNPG availability, server recovery | **PASS** | Direct health checks showed committed proposals on both surviving members during outage and all three after recovery; all six nodes Ready at closeout. See VMware test log. |
 | ST-HA-01 | Storage recovery after worker or storage-device failure | **NOT RUN** | Current `local-path` volumes are node-local; no independent storage HA is implemented. |
 
 Historical Multipass test IDs and results are not interchangeable with these VMware test IDs. They remain in the README as historical learning evidence.
@@ -89,7 +89,7 @@ Historical Multipass test IDs and results are not interchangeable with these VMw
 
 **Purpose:** establish a safe baseline before disruptive tests or adding VMs.
 
-**Latest recorded outcome (23 December 2026): PARTIAL.** The read-only baseline, Garage S3 object listing, host capacity sample, and PVC/PV node-affinity mapping were completed. Manual backup, isolated physical restore, one-time ScheduledBackup execution, and PITR-01 are verified. WAL continuity remains partial, no recurring ScheduledBackup is installed, and independent off-Mac DR is untested; therefore the Phase 0 exit gate remains not met.
+**Latest recorded outcome (23 December 2026): PARTIAL.** The overall foundation milestone was subsequently closed on 24 December after the three-server embedded-etcd migration and K3S-QUORUM-01 outage/recovery test passed. This does not change the Phase 0 data-protection limitations: WAL continuity remains partial, no recurring ScheduledBackup is installed, and independent off-Mac DR remains untested. The read-only baseline, Garage S3 object listing, host capacity sample, and PVC/PV node-affinity mapping were completed. Manual backup, isolated physical restore, one-time ScheduledBackup execution, and PITR-01 are verified. WAL continuity remains partial, no recurring ScheduledBackup is installed, and independent off-Mac DR is untested; therefore the Phase 0 exit gate remains not met.
 
 Detailed commands, evidence, limitations, and observed values are recorded in the [Phase 0 checkpoint](../phase-0-baseline-capacity-data-protection-checkpoint.md). Key findings:
 
@@ -159,7 +159,7 @@ Required remaining checks:
 - Verify read-only access through the `-ro` Service separately.
 - Do not equate a successful TCP connection or temporary-table transaction with application authorization, pooler behavior, or existing-session continuity.
 
-### Phase 4 — Operator and control-plane availability
+### Phase 4 — Operator and control-plane availability (operator and etcd foundation tests completed)
 
 1. Complete Phase 0 capacity gates before creating additional VMs.
 2. CNPG operator HA is implemented and OP-HA-01 passed: two replicas, leader election, hard hostname anti-affinity, controlled leader deletion, Lease handover, replacement Pod, and healthy database clusters were observed. See the [VMware HA test log](../vmware-k3s-ha-test-log.md#op-ha-01--cnpg-operator-high-availability-and-leader-failover).
@@ -217,12 +217,12 @@ Record the following for every execution:
 - All VMs and Garage share one physical Mac failure domain.
 - Production guidance must be labelled as design guidance, not as an implemented lab capability.
 
-## 7. Immediate next work
+## 7. Deferred follow-on work (not required to close the foundation milestone)
 
 1. Continue documentation consistency checks against the verified lab evidence; the README, test plan, Phase 0 checkpoint, VMware test log, and backup/restore runbook have been reconciled for the current backup/PITR results.
 2. Measure WAL continuity over a defined interval and record gaps/errors; existing selected-object checks and the single PITR pass do not prove sustained continuity.
 3. Establish defensible recovery measurements (backup duration, restore duration, and observed data-loss boundary) before assigning RPO/RTO values.
-4. CNPG operator HA and controlled leader failover are now validated (OP-HA-01 PASS); next, reassess host capacity and the three-server K3s embedded-etcd design before creating or migrating any VMs.
+4. CNPG operator HA and controlled leader failover (OP-HA-01) and three-server embedded-etcd quorum/outage recovery (K3S-QUORUM-01) are validated. The foundation closeout is documented; future work is limited to the separately tracked gaps and should not be treated as prerequisites to the completed foundation milestone.
 5. Evaluate storage HA and independent off-Mac DR as separate failure-domain workstreams.
 6. HA-02 remains a separately gated disruptive test. Do not execute it unless the user explicitly approves the specific primary-worker outage after fresh prechecks.
 
